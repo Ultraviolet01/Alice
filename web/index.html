@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alice: the contact that finds you work</title>
+  <meta name="description" content="Alice remembers your skills, writes your proposals and finds real jobs for you, right inside WhatsApp and Telegram. Free, no app to download.">
+  <meta property="og:title" content="Alice: the contact that finds you work">
+  <meta property="og:description" content="Your AI career agent on WhatsApp and Telegram. Say hi, tell it what you can do, and get real matches with links.">
+  <meta name="theme-color" content="#f4f7f0">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Icons: paths in the style of Lucide (ISC licence), drawn at 24px with a 2px stroke. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-message" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 13h6M9 17h6"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+      <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+      <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+      <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    </defs>
+  </svg>
+
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav-wrap">
+    <nav class="nav" aria-label="Main">
+      <a class="brand" href="#top" aria-label="Alice, home"><span class="brand-dot"></span>alice</a>
+      <ul class="nav-links" id="nav-links">
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#daily">Daily updates</a></li>
+        <li><a href="#practice">Practice</a></li>
+        <li><a href="#faq">FAQ</a></li>
+      </ul>
+      <a class="nav-cta" href="#start"><span class="dot dot-live"></span>Start chatting</a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open menu">
+        <svg class="ic"><use href="#i-menu"/></svg>
+      </button>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero glow" id="top">
+      <div class="container center">
+        <h1 class="display">
+          <span class="soft">Meet Alice, the contact</span>
+          <span class="deep">that <em>finds you work</em></span>
+        </h1>
+        <p class="lead">Alice remembers your skills, writes your proposals and finds real jobs for you, right inside WhatsApp and Telegram.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary" data-link="whatsapp" href="#start"><span class="dot dot-ink"></span>Chat on WhatsApp</a>
+          <a class="btn btn-light" data-link="telegram" href="#start"><span class="dot dot-tg"></span>Open in Telegram</a>
+        </div>
+        <p class="fine mobile-only">Free · No app to download</p>
+        <div class="qr-card desktop-only" data-qr-card>
+          <div class="qr" data-qr aria-hidden="true"></div>
+          <div>
+            <strong>On a laptop? Scan to chat</strong>
+            <span data-tg-label>Opens Alice on Telegram</span>
+          </div>
+        </div>
+
+        <div class="hero-stage">
+          <figure class="side-card side-left desktop-only">
+            <figcaption>What you type</figcaption>
+            <div class="card note">
+              <strong>My skills</strong>
+              <span>i did ui/ux 6 months</span>
+              <span>figma, small webflow</span>
+              <span>i dey ilorin, fit work remote</span>
+              <span>want ₦150k+</span>
+            </div>
+          </figure>
+
+          <div class="phone phone-hero" aria-label="Example chat with Alice">
+            <div class="phone-notch"></div>
+            <div class="chat">
+              <div class="chat-head center-head">
+                <span class="avatar"></span>
+                <span class="chat-name">Alice ›</span>
+              </div>
+              <div class="msg out">hi alice, i just finished a UI/UX course. i know figma<span class="time">10:01 ✓✓</span></div>
+              <div class="msg in">Congrats! Saved to your profile ✦<br>Want me to find work for you?<span class="time">10:01</span></div>
+              <div class="msg out">yes pls, remote<span class="time">10:02 ✓✓</span></div>
+              <div class="msg in">Found 3 matches today:<br>1 · Junior Product Designer — ₦250k<br>2 · Figma freelancer — Lagos<br>3 · Webflow build — 2 weeks<span class="time">10:02</span></div>
+            </div>
+          </div>
+
+          <figure class="side-card side-right desktop-only">
+            <figcaption>Alice builds</figcaption>
+            <div class="card note">
+              <strong>Your profile</strong>
+              <span class="ink">Product Designer · Ilorin</span>
+              <span class="ink">Figma · Webflow · Prototyping</span>
+              <span class="ink">Open to remote roles</span>
+              <span class="ink">Target pay: ₦150k+/month</span>
+            </div>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- The difference -->
+    <section class="difference glow-center">
+      <div class="container center">
+        <span class="eyebrow plain">The difference</span>
+        <div class="diff-row">
+          <div class="diff-side">
+            <span class="diff-word struck">Hours</span>
+            <span class="diff-sub">of scrolling sites and group chats</span>
+          </div>
+          <span class="diff-arrow" aria-hidden="true">
+            <svg class="ic desktop-only"><use href="#i-arrow-right"/></svg>
+            <svg class="ic mobile-only"><use href="#i-arrow-down"/></svg>
+          </span>
+          <div class="diff-side">
+            <span class="diff-word"><em>1 message</em></span>
+            <span class="diff-sub">a day from Alice, with links</span>
+          </div>
+        </div>
+        <ul class="pills desktop-only">
+          <li><svg class="ic"><use href="#i-search"/></svg>Jobs found for you</li>
+          <li><svg class="ic"><use href="#i-user"/></svg>Profile built once</li>
+          <li><svg class="ic"><use href="#i-file"/></svg>Proposals in seconds</li>
+          <li><svg class="ic"><use href="#i-message"/></svg>Practice before calls</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- How it works -->
+    <section class="band" id="how">
+      <div class="container split">
+        <div>
+          <span class="eyebrow">How it works</span>
+          <h2 class="display left">
+            <span class="soft">You say it plainly.</span>
+            <span class="deep"><em>Alice does the rest.</em></span>
+          </h2>
+          <ol class="steps">
+            <li class="step">
+              <span class="step-ic"><svg class="ic"><use href="#i-message"/></svg></span>
+              <div><strong>1. Say hi, tell it what you can do</strong><span>Type the way you talk. Pidgin, short notes, all fine.</span></div>
+            </li>
+            <li class="step active">
+              <span class="step-ic"><svg class="ic"><use href="#i-user"/></svg></span>
+              <div><strong>2. Alice builds your profile</strong><span>It turns your notes into a clean profile it remembers.</span></div>
+            </li>
+            <li class="step">
+              <span class="step-ic"><svg class="ic"><use href="#i-search"/></svg></span>
+              <div><strong>3. Get matches and proposals</strong><span>Ask for jobs anytime. Reply with a number to get a tailored proposal.</span></div>
+            </li>
+          </ol>
+        </div>
+
+        <div class="phone-col">
+          <div class="phone-with-badge">
+            <div class="phone">
+              <div class="phone-notch"></div>
+              <div class="status-bar"><span>9:41</span><span class="bars" aria-hidden="true"></span></div>
+              <div class="chat">
+                <div class="chat-head">
+                  <span class="avatar"></span>
+                  <span><span class="chat-name">Alice</span><span class="chat-status">online</span></span>
+                </div>
+                <div class="msg out">hi alice, i just finished a 6-month ui/ux course. i know figma and small webflow. i dey ilorin<span class="time">10:02</span></div>
+                <div class="msg in outlined">Love it! Here's your profile ✦<br><br>Amina A. · Product Designer · Ilorin<br>Figma · Webflow · Prototyping<br>Open to remote roles<span class="time">10:02</span></div>
+                <div class="msg out">find me work<span class="time">10:03</span></div>
+                <div class="chat-input"><span>Message</span><span class="send"><svg class="ic"><use href="#i-mic"/></svg></span></div>
+              </div>
+            </div>
+            <div class="float-card saved desktop-only">
+              <span class="chip">Profile saved</span>
+              <p>Alice will remember this for every match and proposal.</p>
+            </div>
+          </div>
+          <span class="badge"><span class="dot dot-wa"></span>On WhatsApp</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Before, during, after -->
+    <section class="journey">
+      <div class="container center">
+        <span class="eyebrow">Every step of the way</span>
+        <h2 class="display">
+          <span class="soft">Before, during and</span>
+          <span class="deep"><em>after you apply.</em></span>
+        </h2>
+        <ol class="timeline">
+          <li class="stage">
+            <span class="node">1</span>
+            <span class="stage-label">Before</span>
+            <h3>Get ready to be found</h3>
+            <div class="card stage-card">
+              <div class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-user"/></svg></span><div><strong>Remembers you</strong><span>Course, skills, rates, goals. Tell it once.</span></div></div>
+              <div class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-pencil"/></svg></span><div><strong>Builds your profile</strong><span>A clean bio you can paste anywhere.</span></div></div>
+            </div>
+          </li>
+          <li class="stage current">
+            <span class="node">2</span>
+            <span class="stage-label">During</span>
+            <h3>Apply with confidence</h3>
+            <div class="card stage-card">
+              <div class="feat"><span class="feat-ic solid"><svg class="ic"><use href="#i-search"/></svg></span><div><strong>Finds real jobs</strong><span>Pay, location and the actual link.</span></div></div>
+              <div class="feat"><span class="feat-ic solid"><svg class="ic"><use href="#i-file"/></svg></span><div><strong>Writes proposals</strong><span>Tailored to each brief, in your voice.</span></div></div>
+            </div>
+          </li>
+          <li class="stage">
+            <span class="node">3</span>
+            <span class="stage-label">After</span>
+            <h3>Show up prepared</h3>
+            <div class="card stage-card">
+              <div class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-message"/></svg></span><div><strong>Practise the call</strong><span>Alice plays the client, then scores you.</span></div></div>
+              <div class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-bell"/></svg></span><div><strong>Daily check-ins</strong><span>New matches at the time you choose.</span></div></div>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- Daily updates -->
+    <section class="daily" id="daily">
+      <div class="container split">
+        <div>
+          <span class="eyebrow">Daily updates</span>
+          <h2 class="display left">
+            <span class="soft">Wake up to work</span>
+            <span class="deep"><em>that fits you.</em></span>
+          </h2>
+          <p class="body-copy">Pick a time once. Every morning Alice sends fresh matches on WhatsApp or Telegram, with pay, location and the link to apply.</p>
+          <ul class="feats desktop-only">
+            <li class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-clock"/></svg></span><div><strong>You choose the time</strong><span>7am, 8am or 9pm. Change it anytime by asking.</span></div></li>
+            <li class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-link"/></svg></span><div><strong>Real links, every time</strong><span>Each match comes from a real job source.</span></div></li>
+            <li class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-file"/></svg></span><div><strong>Reply 1, 2 or 3</strong><span>Get a tailored proposal for any match instantly.</span></div></li>
+          </ul>
+        </div>
+        <div class="phone-col">
+          <div class="phone-with-badge">
+            <div class="phone lock">
+              <div class="phone-notch"></div>
+              <div class="lock-screen">
+                <span class="lock-date">Saturday, 19 December</span>
+                <span class="lock-time">8:00</span>
+                <div class="notif"><span class="app-dot wa"></span><div><strong>Alice · WhatsApp</strong><span>Good morning Amina, 3 new matches for you today</span></div><span class="now">now</span></div>
+                <div class="notif"><span class="app-dot wa"></span><div><strong>Alice · WhatsApp</strong><span>1 · Junior Product Designer — Remote · ₦250k/mo</span></div><span class="now">now</span></div>
+                <div class="notif"><span class="app-dot tg"></span><div><strong>Alice · Telegram</strong><span>2 · Brand designer — Ilorin · 2 weeks</span></div><span class="now">now</span></div>
+              </div>
+            </div>
+            <div class="float-card match desktop-only">
+              <span class="match-title">Strong match</span>
+              <span>Junior Product Designer</span>
+              <span>Remote · ₦250k/mo</span>
+              <span class="mini-btn">View &amp; apply <svg class="ic"><use href="#i-arrow-right"/></svg></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Practice -->
+    <section class="band practice" id="practice">
+      <div class="container split reverse">
+        <div class="phone-col">
+          <div class="phone-with-badge">
+            <div class="phone tinted">
+              <div class="phone-notch"></div>
+              <div class="status-bar"><span>9:41</span><span class="bars" aria-hidden="true"></span></div>
+              <div class="chat">
+                <div class="chat-head boxed">
+                  <span class="avatar"></span>
+                  <span><span class="chat-name">Alice</span><span class="chat-status blue">practice mode</span></span>
+                </div>
+                <div class="msg in">Client mode on. Imagine I run a fintech.<br>“Why should we pick you over an experienced designer?”<span class="time">14:20</span></div>
+                <div class="msg out light">Because I'm fast and I really want to learn...<span class="time">14:21</span></div>
+                <div class="msg in coach">Good energy! Make it stronger with one result. Try: “I redesigned a checkout flow in 5 days.”<span class="time">14:21</span></div>
+                <div class="msg out light">I redesigned a checkout flow in 5 days and cut steps from 6 to 3<span class="time">14:22</span></div>
+                <div class="typing" aria-hidden="true"><i></i><i></i><i></i></div>
+                <div class="chat-input"><span>Message</span><span class="send tg"><svg class="ic"><use href="#i-mic"/></svg></span></div>
+              </div>
+            </div>
+            <div class="float-card feedback desktop-only">
+              <strong>Your feedback · example</strong>
+              <div class="meter"><span>Clarity</span><b>Improved</b><i style="--v:60%"></i></div>
+              <div class="meter"><span>Confidence</span><b>Strong</b><i style="--v:80%"></i></div>
+              <div class="meter"><span>Specific results</span><b>Improved</b><i style="--v:40%"></i></div>
+            </div>
+          </div>
+          <span class="badge"><span class="dot dot-tg"></span>On Telegram</span>
+        </div>
+        <div>
+          <span class="eyebrow">Practice mode</span>
+          <h2 class="display left">
+            <span class="soft">Rehearse the call</span>
+            <span class="deep"><em>before it counts.</em></span>
+          </h2>
+          <p class="body-copy">Alice plays the client or interviewer, asks the hard questions, then shows you exactly what to sharpen.</p>
+          <ul class="feats desktop-only">
+            <li class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-message"/></svg></span><div><strong>Real questions</strong><span>Client calls, job interviews, rate talks.</span></div></li>
+            <li class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-sun"/></svg></span><div><strong>Instant feedback</strong><span>Clarity, confidence and specific results, scored.</span></div></li>
+            <li class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-mic"/></svg></span><div><strong>Voice notes welcome</strong><span>Answer out loud, just like the real call.</span></div></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Trust strip -->
+    <section class="trust">
+      <ul class="container trust-list">
+        <li><span class="feat-ic"><svg class="ic"><use href="#i-shield"/></svg></span>Only what you share</li>
+        <li><span class="feat-ic"><svg class="ic"><use href="#i-trash"/></svg></span>Say “forget me” anytime</li>
+        <li><span class="feat-ic"><svg class="ic"><use href="#i-lock"/></svg></span>Never sold to anyone</li>
+        <li><span class="feat-ic"><svg class="ic"><use href="#i-link"/></svg></span>Real job links only</li>
+      </ul>
+    </section>
+
+    <!-- FAQ -->
+    <section class="band faq" id="faq">
+      <div class="container center narrow">
+        <span class="eyebrow">FAQ</span>
+        <h2 class="display">
+          <span class="soft">Good</span>
+          <span class="deep"><em>questions.</em></span>
+        </h2>
+        <div class="faq-list">
+          <details open>
+            <summary>Is Alice free?<span class="faq-ic" aria-hidden="true"></span></summary>
+            <p>Yes. Chatting with Alice on WhatsApp or Telegram costs nothing. You only need data on your phone.</p>
+          </details>
+          <details>
+            <summary>Do I need to download anything?<span class="faq-ic" aria-hidden="true"></span></summary>
+            <p>No. Alice lives inside WhatsApp and Telegram, apps you already have. There's no sign-up: say hi, tell it your name and what you can do, or send your CV as a PDF or Word file.</p>
+          </details>
+          <details>
+            <summary>What kind of work can it find?<span class="faq-ic" aria-hidden="true"></span></summary>
+            <p>Remote jobs, internships, freelance gigs and part-time roles from public job boards, including Himalayas, Remotive, Remote OK, We Work Remotely and Arbeitnow, plus Nigerian listings through Jooble. Every match comes with its real link and names the board it came from.</p>
+          </details>
+          <details>
+            <summary>Can it understand Pidgin or Yorùbá?<span class="faq-ic" aria-hidden="true"></span></summary>
+            <p>Pidgin, short notes and everyday English, yes. Yorùbá works for simple messages, but English or Pidgin gets the best results for now.</p>
+          </details>
+          <details>
+            <summary>Who is it for?<span class="faq-ic" aria-hidden="true"></span></summary>
+            <p>Young people who have finished school, a bootcamp or skills training and want to turn what they know into a first job, an internship or paid gigs.</p>
+          </details>
+          <details>
+            <summary>What happens to my data?<span class="faq-ic" aria-hidden="true"></span></summary>
+            <p>Alice keeps your profile and settings so it can help you over time. It reads a CV once and doesn't keep the file. Chat messages are deleted after 30 days, and your data is never sold. Send “privacy” to see the details, or “reset” to delete everything.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Final CTA -->
+    <section class="final glow" id="start">
+      <div class="container center">
+        <span class="eyebrow">Free · Works on any phone</span>
+        <h2 class="display big">
+          <span class="soft">Your next opportunity</span>
+          <span class="deep">starts with <em>hi.</em></span>
+        </h2>
+        <p class="lead desktop-only">No forms. No app. Just message Alice and tell it what you can do.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary" data-link="whatsapp" href="#start"><span class="dot dot-ink"></span>Chat on WhatsApp</a>
+          <a class="btn btn-light" data-link="telegram" href="#start"><span class="dot dot-tg"></span>Open in Telegram</a>
+        </div>
+        <div class="qr-card desktop-only" data-qr-card>
+          <div class="qr" data-qr aria-hidden="true"></div>
+          <div>
+            <strong>Or scan with your phone</strong>
+            <span data-tg-label>Opens Alice on Telegram</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-row">
+      <div class="footer-brand">
+        <a class="brand" href="#top"><span class="brand-dot"></span>alice</a>
+        <span>Built by Ultraviolet in Ilorin</span>
+      </div>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://github.com/Ultraviolet01/Alice">Contact</a>
+        <a href="#faq">Privacy</a>
+        <a href="https://github.com/Ultraviolet01/Alice#readme">Terms</a>
+        <a data-link="whatsapp" href="#start">WhatsApp</a>
+        <a data-link="telegram" href="#start">Telegram</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="config.js"></script>
+  <script src="vendor/qrcode.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

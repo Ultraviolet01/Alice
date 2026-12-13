@@ -152,6 +152,21 @@ Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
 - **Scanned CVs.** Image-only PDFs have no text to read; Alice asks for a text PDF or Word file.
 - **Data.** Profiles and chat history live in the SQLite file. `reset confirm` deletes a user's data.
 
+## Landing page
+
+The `web/` folder is a static landing page for Alice (desktop and mobile), built from the Figma design.
+Plain HTML, CSS and JavaScript, no build step.
+
+1. Put the bot's details in `web/config.js`: the Telegram bot username (without the @) and the
+   WhatsApp number in international format, digits only. Until they are set, the chat buttons say
+   "Coming soon" and the QR code stays hidden, so nobody is sent to the wrong account.
+2. Deploy on Vercel or Netlify: import the GitHub repo, set the root (base) directory to `web`,
+   leave the build command empty and the output directory as `.` (Vercel) or `web` (Netlify).
+3. To look at it locally: `python3 -m http.server -d web 8000`, then open http://localhost:8000.
+
+The QR code is drawn in the browser by [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator)
+(MIT), kept in `web/vendor/`. Fonts are Instrument Serif and Inter from Google Fonts.
+
 ## Project layout
 
 ```
@@ -168,4 +183,5 @@ alice/
 main.py             run the bot
 cli.py              chat in the terminal
 tests/              offline tests
+web/                landing page (static site)
 ```

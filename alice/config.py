@@ -56,9 +56,10 @@ class Settings:
         model=_env("LLM_FALLBACK_MODEL"),
     ))
 
-    # Job sources: comma-separated subset of remotive,arbeitnow,jooble
+    # Job sources: comma-separated subset of
+    # remotive,arbeitnow,jooble,himalayas,remoteok,weworkremotely
     job_sources: list[str] = field(default_factory=lambda: [
-        s.strip().lower() for s in _env("JOB_SOURCES", "remotive,arbeitnow,jooble").split(",") if s.strip()
+        s.strip().lower() for s in _env("JOB_SOURCES", "remotive,arbeitnow,jooble,himalayas,remoteok,weworkremotely").split(",") if s.strip()
     ])
     jooble_api_key: str = field(default_factory=lambda: _env("JOOBLE_API_KEY"))
     # Each Jooble country site has its own key. ng.jooble.org = Nigeria.

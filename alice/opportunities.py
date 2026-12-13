@@ -9,14 +9,24 @@ Sources:
   as the source, fetch at most ~4 times a day. We cache the feed for 6 hours.
 - Arbeitnow (no key): mostly Europe/remote. Cached for 1 hour.
 - Jooble (free key per country site, e.g. ng.jooble.org for Nigeria): local jobs.
+- Himalayas (no key): remote jobs with the countries each one accepts. Terms: show
+  a visible credit with a link to himalayas.app, send people to `applicationLink`,
+  don't pass the jobs on to other job boards. Data refreshes daily; cached 12 hours.
+- Remote OK (no key): remote jobs. Terms: link back to Remote OK where the data is
+  shown. The first element of the feed is a legal notice and is skipped. Cached 6 hours.
+- We Work Remotely (RSS, no key): remote jobs. Terms: attribute links back to We Work
+  Remotely and don't bypass its site when applying, so we link to its listing page.
+  Cached 6 hours.
 """
 from __future__ import annotations
 
 import datetime as dt
+import email.utils
 import html
 import logging
 import re
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -30,6 +40,20 @@ log = logging.getLogger(__name__)
 REMOTIVE_TTL = 6 * 3600
 ARBEITNOW_TTL = 3600
 JOOBLE_TTL = 3600
+HIMALAYAS_TTL = 12 * 3600
+REMOTEOK_TTL = 6 * 3600
+WWR_TTL = 6 * 3600
+
+# Shown under every listing, so each source gets the visible credit and link back
+# its terms ask for.
+SOURCE_LINKS = {
+    "Remotive": "https://remotive.com",
+    "Arbeitnow": "https://www.arbeitnow.com",
+    "Jooble": "https://jooble.org",
+    "Himalayas": "https://himalayas.app",
+    "Remote OK": "https://remoteok.com",
+    "We Work Remotely": "https://weworkremotely.com",
+}
 
 
 @dataclass
@@ -157,6 +181,100 @@ class JobSearch:
             return out
         return await self._cached(f"jooble:{keywords}|{location}", JOOBLE_TTL, fetch)
 
+    async def himalayas(self, keywords: str, country: str = "") -> list[Job]:
+        async def get(params: dict[str, str]) -> httpx.Response:
+            r = await self._client.get("https://himalayas.app/jobs/api/search", params=params)
+            r.raise_for_status()
+            return r
+
+        async def fetch() -> list[Job]:
+            params = {"q": keywords, "sort": "recent"}
+            try:
+                r = await get({**params, "country": country} if country else params)
+            except httpx.HTTPStatusError as e:
+                if not country or e.response.status_code != 400:
+                    raise
+                r = await get(params)  # country name it didn't know; search without it
+            out = []
+            for j in r.json().get("jobs", []):
+                places = [str(x) for x in (j.get("locationRestrictions") or [])]
+                pub = j.get("pubDate")
+                out.append(Job(
+                    id=f"himalayas:{j.get('guid') or j.get('applicationLink')}",
+                    title=j.get("title", ""),
+                    company=j.get("companyName", ""),
+                    location=", ".join(places) if places else "Worldwide",
+                    url=j.get("applicationLink") or "",  # their terms: apply through this link
+                    source="Himalayas",
+                    job_type=str(j.get("employmentType") or ""),
+                    salary=salary_text(j.get("minSalary"), j.get("maxSalary"), j.get("currency"), j.get("salaryPeriod")),
+                    posted=time.strftime("%Y-%m-%d", time.gmtime(pub)) if isinstance(pub, (int, float)) else "",
+                    tags=[str(t) for t in (j.get("categories") or []) + (j.get("parentCategories") or [])],
+                    description=strip_html(j.get("description") or j.get("excerpt") or "")[:3000],
+                    remote=True,
+                ))
+            return out
+        return await self._cached(f"himalayas:{keywords}|{country}", HIMALAYAS_TTL, fetch)
+
+    async def remoteok(self) -> list[Job]:
+        async def fetch() -> list[Job]:
+            r = await self._client.get("https://remoteok.com/api")
+            r.raise_for_status()
+            out = []
+            for j in r.json():
+                # The first element is Remote OK's legal notice, not a job.
+                if not isinstance(j, dict) or not j.get("id") or not j.get("position"):
+                    continue
+                out.append(Job(
+                    id=f"remoteok:{j.get('id')}",
+                    title=j.get("position", ""),
+                    company=j.get("company", ""),
+                    location=j.get("location") or "Worldwide",
+                    url=j.get("url") or "",  # the Remote OK listing page, which is the link back they ask for
+                    source="Remote OK",
+                    salary=salary_text(j.get("salary_min"), j.get("salary_max"), "USD", "year"),
+                    posted=(j.get("date") or "")[:10],
+                    tags=[str(t) for t in (j.get("tags") or [])],
+                    description=strip_html(j.get("description", ""))[:3000],
+                    remote=True,
+                ))
+            return out
+        return await self._cached("remoteok", REMOTEOK_TTL, fetch)
+
+    async def weworkremotely(self) -> list[Job]:
+        async def fetch() -> list[Job]:
+            r = await self._client.get("https://weworkremotely.com/remote-jobs.rss")
+            r.raise_for_status()
+            root = ET.fromstring(r.content)
+            out = []
+            for item in root.iter("item"):
+                def text(tag: str) -> str:
+                    return (item.findtext(tag) or "").strip()
+                raw_title = text("title")
+                company, _, title = raw_title.partition(": ")
+                if not title:
+                    company, title = "", raw_title
+                try:
+                    posted = email.utils.parsedate_to_datetime(text("pubDate")).date().isoformat()
+                except (TypeError, ValueError):
+                    posted = ""
+                link = text("link") or text("guid")
+                out.append(Job(
+                    id=f"wwr:{text('guid') or link}",
+                    title=title,
+                    company=company,
+                    location=text("region") or "Remote",
+                    url=link,  # the We Work Remotely listing; their terms ask that people apply through it
+                    source="We Work Remotely",
+                    job_type=text("type"),
+                    posted=posted,
+                    tags=[t for t in (text("category"), text("skills")) if t],
+                    description=strip_html(text("description"))[:3000],
+                    remote=True,
+                ))
+            return out
+        return await self._cached("wwr", WWR_TTL, fetch)
+
     # ---- search ---------------------------------------------------------------
     async def candidates(self, profile: dict[str, Any], query: str = "") -> list[Job]:
         terms = search_terms(profile, query)
@@ -169,7 +287,13 @@ class JobSearch:
         if "jooble" in settings.job_sources:
             # Jooble searches server-side; use the top few terms as keywords.
             jobs += await self.jooble(" ".join(terms[:3]) or "graduate", location)
-        jobs = [j for j in jobs if j.url.startswith("http") and is_fresh(j)]
+        if "himalayas" in settings.job_sources:
+            jobs += await self.himalayas(terms[0] if terms else "entry level", country_of(location))
+        if "remoteok" in settings.job_sources:
+            jobs += await self.remoteok()
+        if "weworkremotely" in settings.job_sources:
+            jobs += await self.weworkremotely()
+        jobs = dedupe([j for j in jobs if j.url.startswith("http") and is_fresh(j)])
         scored = [(score_job(j, terms, profile), j) for j in jobs]
         scored = [s for s in scored if s[0] > 0]
         scored.sort(key=lambda s: s[0], reverse=True)
@@ -179,13 +303,46 @@ class JobSearch:
         await self._client.aclose()
 
 
+def salary_text(low: Any, high: Any, currency: Any = "", period: Any = "") -> str:
+    """'USD 40,000 - 60,000 a year' from whatever parts a source gives. Empty if none."""
+    nums = [f"{int(v):,}" for v in (low, high) if isinstance(v, (int, float)) and v > 0]
+    if not nums:
+        return ""
+    amount = " - ".join(dict.fromkeys(nums))
+    per = {"annual": "year", "yearly": "year", "monthly": "month", "hourly": "hour"}.get(str(period or "").lower(), str(period or ""))
+    return " ".join(x for x in (str(currency or ""), amount, f"a {per}" if per else "") if x)
+
+
+def country_of(location: str) -> str:
+    """The country part of 'Ilorin, Nigeria' (the last comma-separated part)."""
+    part = (location or "").split(",")[-1].strip()
+    return part if re.fullmatch(r"[A-Za-z .'-]{2,40}", part) else ""
+
+
+def dedupe(jobs: list[Job]) -> list[Job]:
+    """The same role often appears on several boards. Keep the first copy."""
+    seen: set[tuple[str, str]] = set()
+    out = []
+    for j in jobs:
+        key = (re.sub(r"\W+", " ", j.title.lower()).strip(), re.sub(r"\W+", " ", j.company.lower()).strip())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(j)
+    return out
+
+
 def is_fresh(job: Job, today: dt.date | None = None) -> bool:
     """Skip listings older than MAX_JOB_AGE_DAYS when the source gives a date."""
     try:
         posted = dt.date.fromisoformat(job.posted[:10])
     except ValueError:
         return True
-    return ((today or dt.date.today()) - posted).days <= settings.max_job_age_days
+    return ((today or _today()) - posted).days <= settings.max_job_age_days
+
+
+def _today() -> dt.date:
+    return dt.date.today()  # a function so tests can pin the date
 
 
 TYPE_WORDS = {
@@ -348,5 +505,6 @@ def format_job(i: int, job: Job) -> str:
     if job.why:
         lines.append(f"   Why: {job.why}")
     lines.append(f"   Apply: {job.url}")
-    lines.append(f"   Source: {job.source}")
+    link = SOURCE_LINKS.get(job.source)
+    lines.append(f"   Source: {job.source} ({link})" if link else f"   Source: {job.source}")
     return "\n".join(lines)

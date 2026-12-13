@@ -25,8 +25,9 @@ Built for the Kwara AI Summit 2.0 hackathon (Work track). Runs entirely on free 
 
 ```
 Telegram (polling) ─┐                ┌─ LLM (Groq free tier, any OpenAI-compatible API, with fallback)
-                    ├─> alice/core.py┼─ Job APIs: Remotive, Arbeitnow, Jooble (Nigeria)
-WhatsApp (webhook) ─┘   (the agent)  ├─ CV reader: PDF and Word
+                    ├─> alice/core.py┼─ Job feeds: Remotive, Arbeitnow, Himalayas, Remote OK,
+                    │   (the agent)  │  We Work Remotely, Jooble (Nigeria)
+WhatsApp (webhook) ─┘                ├─ CV reader: PDF and Word
                                      └─ SQLite memory: profile, chat history, jobs already shown
                     scheduler.py ──> daily digests at each user's chosen time
 ```
@@ -38,9 +39,11 @@ WhatsApp (webhook) ─┘   (the agent)  ├─ CV reader: PDF and Word
   what the APIs returned and writes one line on why each fits. Every link comes from the API.
   Listings older than 45 days are skipped, the user's preferred kinds (internship, freelance,
   part-time, full-time) come first, and every list reminds users that listings come from public job
-  boards, aren't verified, and that they should never pay to apply.
-- **Free-tier friendly.** About 1 to 2 LLM calls per action. Remotive is cached for 6 hours and
-  Arbeitnow for 1 hour. Daily digests are sent a few seconds apart. If the main LLM is rate-limited,
+  boards, aren't verified, and that they should never pay to apply. The same role posted on two
+  boards is shown once, and every listing names its source with a link to that board.
+- **Free-tier friendly.** About 1 to 2 LLM calls per action. All six job sources are free.
+  Remotive, Remote OK and We Work Remotely are cached for 6 hours, Himalayas for 12 hours (its data
+  refreshes daily) and Arbeitnow and Jooble for 1 hour. Daily digests are sent a few seconds apart. If the main LLM is rate-limited,
   Alice retries, then uses the fallback provider.
 
 ## Setup
@@ -66,7 +69,8 @@ Then fill in `.env`:
    model name in `LLM_FALLBACK_MODEL`.
 4. **Jooble key (optional, for Nigerian listings).** Request a free key at ng.jooble.org/api/about and
    put it in `JOOBLE_API_KEY`. Each Jooble country site has its own key. Without it, Alice uses
-   Remotive and Arbeitnow, which are mostly remote and European jobs.
+   Remotive, Arbeitnow, Himalayas, Remote OK and We Work Remotely, which are mostly remote jobs.
+   Himalayas is searched with the user's country, so it favours remote roles open to Nigeria.
 5. **WhatsApp (optional).** See below.
 
 Run it:
@@ -118,7 +122,7 @@ Telegram has no such limit, so it is the main channel for daily updates.
 python -m unittest discover -s tests -v
 ```
 
-30 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+37 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
 Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
 ranking and type filtering, proposals, the agent's actions and memory, practice sessions, daily
 scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), reset and retention,
@@ -130,6 +134,16 @@ Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
   fetch at most about 4 times a day, and not resubmit its jobs to aggregators. Alice links back, names
   the source and caches for 6 hours. If you take Alice beyond the hackathon, check that its use fits
   their terms, or remove `remotive` from `JOB_SOURCES`.
+- **Himalayas terms.** Show a visible Himalayas credit with a link to himalayas.app, send people to
+  each job's `applicationLink`, and don't pass the jobs on to other job boards or aggregators. Alice
+  does the first two and keeps the jobs inside the chat.
+- **Remote OK terms.** Link back to Remote OK where its data is shown. Alice links to the Remote OK
+  listing page and credits Remote OK under each job.
+- **We Work Remotely terms.** Its RSS page lets anyone use the feed if links are attributed back to
+  We Work Remotely, and its API terms ask that people apply through its site. Alice links to the We
+  Work Remotely listing and credits it. Those API terms also say the API may not be used to build a
+  job search service. Alice uses the public RSS feed, not the API, but if you take Alice beyond the
+  hackathon, check with We Work Remotely or remove `weworkremotely` from `JOB_SOURCES`.
 - **Scanned CVs.** Image-only PDFs have no text to read; Alice asks for a text PDF or Word file.
 - **Data.** Profiles and chat history live in the SQLite file. `reset confirm` deletes a user's data.
 

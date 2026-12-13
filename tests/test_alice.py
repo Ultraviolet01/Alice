@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -18,7 +19,7 @@ os.environ["JOOBLE_API_KEY"] = "test-key"
 
 import httpx  # noqa: E402
 
-from alice import prompts  # noqa: E402
+from alice import opportunities, prompts  # noqa: E402
 from alice.channels import split_message  # noqa: E402
 from alice.core import Alice, merge_profile, parse_time  # noqa: E402
 from alice.db import DB  # noqa: E402
@@ -26,7 +27,8 @@ from alice.llm import LLM, parse_json  # noqa: E402
 from alice.opportunities import JobSearch  # noqa: E402
 from alice.resume import ResumeError, extract_text  # noqa: E402
 from alice.channels import DeliveryError  # noqa: E402
-from alice.opportunities import Job, filter_by_type, is_fresh, job_kinds, wanted_types  # noqa: E402
+from alice.opportunities import (Job, SOURCE_LINKS, filter_by_type, format_job, is_fresh,  # noqa: E402
+                                 job_kinds, wanted_types)
 from alice.scheduler import tick  # noqa: E402
 
 REMOTIVE = {"jobs": [
@@ -55,7 +57,62 @@ JOOBLE = {"totalCount": 1, "jobs": [
 ]}
 
 
+HIMALAYAS = {"jobs": [
+    {"title": "Junior Product Designer", "companyName": "Lumen", "employmentType": "Internship",
+     "minSalary": 12000, "maxSalary": 18000, "currency": "USD", "salaryPeriod": "annual",
+     "locationRestrictions": ["Nigeria", "Ghana"], "categories": ["Product-Designer"], "parentCategories": ["Design"],
+     "description": "<p>Figma prototypes for a mobile banking app.</p>", "pubDate": 1796947200,
+     "applicationLink": "https://himalayas.app/companies/lumen/jobs/junior-product-designer?utm_source=api",
+     "guid": "https://himalayas.app/companies/lumen/jobs/junior-product-designer"},
+    {"title": "Old Designer Role", "companyName": "Stale Co", "employmentType": "Full Time",
+     "locationRestrictions": [], "description": "Figma", "pubDate": 1700000000,
+     "applicationLink": "https://himalayas.app/companies/stale/jobs/old", "guid": "https://himalayas.app/companies/stale/jobs/old"},
+]}
+REMOTEOK = [
+    {"legal": "API Terms of Service: please link back to Remote OK."},
+    {"id": "777", "position": "UI Designer", "company": "Pixel Farm", "location": "Worldwide",
+     "tags": ["design", "figma"], "description": "<p>Design app screens in Figma.</p>",
+     "url": "https://remoteok.com/remote-jobs/777-ui-designer-pixel-farm", "apply_url": "https://pixelfarm.example/apply",
+     "date": "2026-12-11T09:00:00+00:00", "salary_min": 30000, "salary_max": 45000},
+    # The same role as Brightlabs' Remotive listing, posted on Remote OK too.
+    {"id": "778", "position": "Junior UI Designer", "company": "Brightlabs", "location": "Worldwide",
+     "tags": ["figma"], "description": "Figma", "url": "https://remoteok.com/remote-jobs/778", "date": "2026-12-10T09:00:00+00:00"},
+]
+WWR_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>We Work Remotely</title>
+<item>
+  <title>Canvas Studio: Visual Designer (Figma)</title>
+  <region>Anywhere in the World</region>
+  <category>Design</category>
+  <type>Contract</type>
+  <description>&lt;p&gt;Brand and UI work in Figma.&lt;/p&gt;</description>
+  <pubDate>Fri, 11 Dec 2026 10:00:00 +0000</pubDate>
+  <guid>https://weworkremotely.com/remote-jobs/canvas-studio-visual-designer</guid>
+  <link>https://weworkremotely.com/remote-jobs/canvas-studio-visual-designer</link>
+</item>
+</channel></rss>"""
+
+
+def extra_sources_transport(calls: list[str]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.host == "himalayas.app":
+            if request.url.params.get("country") == "Atlantis":
+                return httpx.Response(400, json={"error": "unknown country"})
+            return httpx.Response(200, json=HIMALAYAS)
+        if request.url.host == "remoteok.com":
+            return httpx.Response(200, json=REMOTEOK)
+        if request.url.host == "weworkremotely.com":
+            return httpx.Response(200, content=WWR_RSS, headers={"content-type": "application/rss+xml"})
+        return mock_transport(calls).handle_request(request)
+    return httpx.MockTransport(handler)
+
+
 REMOTIVE_URLS = [j["url"] for j in REMOTIVE["jobs"]]
+
+# The fixtures are dated December 2026. Pin "today" so the freshness check doesn't
+# start dropping them as the real date moves on.
+opportunities._today = lambda: dt.date(2026, 12, 13)
 OTHER_URLS = [ARBEITNOW["data"][0]["url"], JOOBLE["jobs"][0]["link"]]
 
 
@@ -400,6 +457,73 @@ class AliceTest(unittest.IsolatedAsyncioTestCase):
         removed = self.db.prune_messages(30, now=dt.datetime.now().timestamp() + 31 * 86400)
         self.assertGreater(removed, 0)
         self.assertEqual(self.db.message_count("telegram:1"), 0)
+
+
+class ExtraSourcesTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.calls: list[str] = []
+        self.jobs = JobSearch(httpx.AsyncClient(transport=extra_sources_transport(self.calls)))
+
+    async def asyncTearDown(self):
+        await self.jobs.aclose()
+
+    async def test_himalayas_parsing_and_apply_link(self):
+        jobs = await self.jobs.himalayas("product designer", "Nigeria")
+        first = jobs[0]
+        self.assertEqual(first.url, HIMALAYAS["jobs"][0]["applicationLink"])  # their terms: apply via this link
+        self.assertEqual(first.location, "Nigeria, Ghana")
+        self.assertEqual(first.salary, "USD 12,000 - 18,000 a year")
+        self.assertEqual(first.posted, "2026-12-11")
+        self.assertEqual(jobs[1].location, "Worldwide")
+        self.assertIn("country=Nigeria", self.calls[0])
+        # Cached: the data only refreshes daily.
+        await self.jobs.himalayas("product designer", "Nigeria")
+        self.assertEqual(sum("himalayas" in c for c in self.calls), 1)
+
+    async def test_himalayas_retries_without_unknown_country(self):
+        jobs = await self.jobs.himalayas("designer", "Atlantis")
+        self.assertEqual(len(jobs), 2)
+        self.assertNotIn("country", self.calls[-1])
+
+    async def test_remoteok_skips_legal_notice_and_links_back(self):
+        jobs = await self.jobs.remoteok()
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[0].url, "https://remoteok.com/remote-jobs/777-ui-designer-pixel-farm")
+        self.assertEqual(jobs[0].salary, "USD 30,000 - 45,000 a year")
+        self.assertEqual(jobs[0].posted, "2026-12-11")
+
+    async def test_weworkremotely_rss(self):
+        jobs = await self.jobs.weworkremotely()
+        self.assertEqual(len(jobs), 1)
+        job = jobs[0]
+        self.assertEqual((job.company, job.title), ("Canvas Studio", "Visual Designer (Figma)"))
+        self.assertEqual(job.url, "https://weworkremotely.com/remote-jobs/canvas-studio-visual-designer")
+        self.assertEqual(job.posted, "2026-12-11")
+        self.assertEqual(job.location, "Anywhere in the World")
+        self.assertEqual(job.description, "Brand and UI work in Figma.")
+
+    async def test_all_sources_together(self):
+        profile = {"skills": ["Figma", "UI design"], "desired_roles": ["UI designer"], "location": "Ilorin, Nigeria"}
+        with mock.patch("alice.opportunities.is_fresh", lambda j: not j.title.startswith("Old")):
+            jobs = await self.jobs.candidates(profile)
+        sources = {j.source for j in jobs}
+        self.assertTrue({"Himalayas", "Remote OK", "We Work Remotely", "Remotive"} <= sources)
+        brightlabs = [j for j in jobs if j.company == "Brightlabs"]
+        self.assertEqual(len(brightlabs), 1)  # the same role on two boards is shown once
+        allowed = set(REMOTIVE_URLS + OTHER_URLS) | {j["applicationLink"] for j in HIMALAYAS["jobs"]} \
+            | {j["url"] for j in REMOTEOK if "url" in j} | {"https://weworkremotely.com/remote-jobs/canvas-studio-visual-designer"}
+        for j in jobs:
+            self.assertIn(j.url, allowed)  # every link comes from a source's own data
+
+    async def test_old_listings_are_dropped(self):
+        profile = {"skills": ["Figma"], "desired_roles": ["designer"], "location": "Nigeria"}
+        jobs = await self.jobs.candidates(profile)
+        self.assertNotIn("Old Designer Role", [j.title for j in jobs])
+
+    def test_every_source_is_credited_with_a_link(self):
+        for source, link in SOURCE_LINKS.items():
+            text = format_job(1, Job(id="x", title="T", company="C", location="L", url="https://x.example", source=source))
+            self.assertIn(f"Source: {source} ({link})", text)
 
 
 class ChannelsTest(unittest.IsolatedAsyncioTestCase):

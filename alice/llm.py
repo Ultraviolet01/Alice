@@ -1,0 +1,106 @@
+"""Minimal client for any OpenAI-compatible chat API (Groq, Gemini's OpenAI endpoint, OpenRouter...)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from typing import Any
+
+import httpx
+
+from .config import LLMProvider, settings
+
+log = logging.getLogger(__name__)
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+class LLM:
+    def __init__(self, providers: list[LLMProvider] | None = None, timeout: float = 60):
+        if providers is None:
+            providers = [p for p in (settings.llm, settings.llm_fallback) if p.configured]
+        self.providers = providers
+        self._client = httpx.AsyncClient(timeout=timeout)
+
+    @property
+    def available(self) -> bool:
+        return bool(self.providers)
+
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.6,
+        max_tokens: int = 900,
+        json_mode: bool = False,
+    ) -> str:
+        if not self.providers:
+            raise LLMError("No LLM configured. Set LLM_API_KEY in .env")
+        last_err: Exception | None = None
+        for provider in self.providers:
+            for attempt in range(3):
+                try:
+                    return await self._call(provider, messages, temperature, max_tokens, json_mode)
+                except httpx.HTTPStatusError as e:
+                    last_err = e
+                    status = e.response.status_code
+                    if status == 429 or status >= 500:
+                        # Rate limited or server hiccup: back off, then retry / fall back.
+                        await asyncio.sleep(2 * (attempt + 1))
+                        continue
+                    if status == 400 and json_mode:
+                        # Some models reject response_format; retry once without it.
+                        json_mode = False
+                        continue
+                    break
+                except (httpx.TransportError, KeyError, IndexError) as e:
+                    last_err = e
+                    await asyncio.sleep(1)
+            log.warning("LLM provider %s failed: %s", provider.base_url, last_err)
+        raise LLMError(f"All LLM providers failed: {last_err}")
+
+    async def _call(self, p: LLMProvider, messages, temperature, max_tokens, json_mode) -> str:
+        body: dict[str, Any] = {
+            "model": p.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        r = await self._client.post(
+            p.base_url.rstrip("/") + "/chat/completions",
+            headers={"Authorization": f"Bearer {p.api_key}"},
+            json=body,
+        )
+        r.raise_for_status()
+        return (r.json()["choices"][0]["message"]["content"] or "").strip()
+
+    async def chat_json(self, messages: list[dict[str, str]], **kw: Any) -> dict[str, Any]:
+        text = await self.chat(messages, json_mode=True, **kw)
+        return parse_json(text)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+
+def parse_json(text: str) -> dict[str, Any]:
+    """Parse a JSON object out of a model reply, tolerating code fences and chatter."""
+    text = text.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if fence:
+        text = fence.group(1).strip()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start == -1 or end <= start:
+            return {}
+        try:
+            data = json.loads(text[start : end + 1])
+        except json.JSONDecodeError:
+            return {}
+    return data if isinstance(data, dict) else {}

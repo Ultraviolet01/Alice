@@ -1,0 +1,441 @@
+"""Offline tests: a fake LLM and mocked job APIs, so no keys or network are needed.
+
+Run:  python -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ["JOOBLE_API_KEY"] = "test-key"
+
+import httpx  # noqa: E402
+
+from alice import prompts  # noqa: E402
+from alice.channels import split_message  # noqa: E402
+from alice.core import Alice, merge_profile, parse_time  # noqa: E402
+from alice.db import DB  # noqa: E402
+from alice.llm import LLM, parse_json  # noqa: E402
+from alice.opportunities import JobSearch  # noqa: E402
+from alice.resume import ResumeError, extract_text  # noqa: E402
+from alice.scheduler import tick  # noqa: E402
+
+REMOTIVE = {"jobs": [
+    {"id": 1, "url": "https://remotive.com/remote-jobs/design/junior-ui-designer-1", "title": "Junior UI Designer",
+     "company_name": "Brightlabs", "category": "Design", "tags": ["figma", "ui"], "job_type": "full_time",
+     "publication_date": "2026-12-10T10:00:00", "candidate_required_location": "Worldwide",
+     "salary": "$20k - $30k", "description": "<p>We need a <b>Figma</b> UI designer to build mobile app screens.</p>"},
+    {"id": 2, "url": "https://remotive.com/remote-jobs/dev/senior-backend-2", "title": "Senior Backend Engineer (Go)",
+     "company_name": "Scaler", "category": "Software Development", "tags": ["go"], "job_type": "full_time",
+     "publication_date": "2026-12-09T10:00:00", "candidate_required_location": "USA only",
+     "description": "Go, Kubernetes, 8+ years."},
+    {"id": 3, "url": "https://remotive.com/remote-jobs/design/product-designer-3", "title": "Product Designer",
+     "company_name": "Kora", "category": "Design", "tags": ["figma", "ux"], "job_type": "contract",
+     "publication_date": "2026-12-11T10:00:00", "candidate_required_location": "EMEA",
+     "description": "UX research and Figma prototypes for a fintech app."},
+]}
+ARBEITNOW = {"data": [
+    {"slug": "ux-intern-berlin", "company_name": "Flow GmbH", "title": "UX Design Intern", "description": "Figma, user research",
+     "remote": True, "url": "https://www.arbeitnow.com/jobs/ux-intern-berlin", "tags": ["design"], "job_types": ["internship"],
+     "location": "Berlin", "created_at": 1765400000},
+]}
+JOOBLE = {"totalCount": 1, "jobs": [
+    {"id": 99, "title": "Graphic &amp; UI Designer", "location": "Lagos", "snippet": "Figma and Canva skills needed",
+     "salary": "150000 - 250000 NGN", "source": "jobberman", "type": "Full-time",
+     "link": "https://ng.jooble.org/desc/99", "company": "Paystack Partner", "updated": "2026-12-12T08:00:00"},
+]}
+
+
+REMOTIVE_URLS = [j["url"] for j in REMOTIVE["jobs"]]
+OTHER_URLS = [ARBEITNOW["data"][0]["url"], JOOBLE["jobs"][0]["link"]]
+
+
+def mock_transport(calls: list[str]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if "remotive.com" in request.url.host:
+            return httpx.Response(200, json=REMOTIVE)
+        if "arbeitnow" in request.url.host:
+            page = request.url.params.get("page", "1")
+            return httpx.Response(200, json=ARBEITNOW if page == "1" else {"data": []})
+        if "jooble" in request.url.host:
+            body = json.loads(request.content)
+            assert body["location"], "Jooble needs a location"
+            return httpx.Response(200, json=JOOBLE)
+        return httpx.Response(404)
+    return httpx.MockTransport(handler)
+
+
+class FakeLLM(LLM):
+    """Answers by looking at which prompt was used."""
+
+    def __init__(self):
+        super().__init__(providers=[])
+        self.calls: list[str] = []
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    async def chat(self, messages, **kw):
+        system = messages[0]["content"]
+        user = messages[-1]["content"]
+        if system.startswith(prompts.EXTRACT_RESUME[:60]) and "CV TEXT" in user:
+            self.calls.append("extract_resume")
+            return json.dumps({"name": "Ada Obi", "background": "B.Sc. Computer Science, University of Ilorin",
+                               "skills": ["Python", "SQL", "Excel"], "experience_level": "graduate",
+                               "desired_roles": ["data analyst"], "search_keywords": ["data analyst", "sql"],
+                               "location": "", "remote_ok": True})
+        if system == prompts.EXTRACT:
+            self.calls.append("extract")
+            return json.dumps({"background": "UI/UX bootcamp, Ilorin", "skills": ["Figma", "UI design", "Canva"],
+                               "experience_level": "entry", "experience": "Redesigned a fintech app",
+                               "desired_roles": ["ui designer", "product designer"],
+                               "opportunity_types": ["internship", "remote"], "location": "Nigeria",
+                               "remote_ok": True, "search_keywords": ["ui designer", "product designer", "figma"]})
+        if system == prompts.GENERATE_PROFILE:
+            self.calls.append("profile")
+            return "Headline: UI designer\nAbout: I design clean mobile screens."
+        if system.startswith("You help a young job seeker"):
+            self.calls.append("rank")
+            # Pick #2 then #1, plus a bogus number that must be ignored.
+            return json.dumps({"picks": [{"n": 2, "why": "Uses Figma"}, {"n": 1, "why": "Entry level"}, {"n": 42, "why": "x"}]})
+        if system == prompts.PROPOSAL:
+            self.calls.append("proposal")
+            return "Dear team, I'd love to join.\nTips:\n- Add a portfolio link"
+        if system.startswith(prompts.AGENT):
+            self.calls.append("agent")
+            if "save this" in user:
+                return json.dumps({"reply": "", "remember": {"skills_add": ["React"]}, "action": "none", "args": {}})
+            if "jobs" in user.lower():
+                return json.dumps({"reply": "Let me look.", "remember": {}, "action": "find_jobs", "args": {"query": ""}})
+            if "lagos" in user.lower():
+                return json.dumps({"reply": "Noted!", "remember": {"location": "Lagos"}, "action": "none", "args": {}})
+            return json.dumps({"reply": "Keep building your portfolio.", "remember": {}, "action": "none", "args": {}})
+        if "practice conversation below has ended" in system:
+            self.calls.append("feedback")
+            return "Score: 7/10"
+        if "practice conversation" in system:
+            self.calls.append("practice")
+            return json.dumps({"tip": "Be specific", "reply": "Tell me about yourself."})
+        if system == prompts.DAILY_TIP:
+            self.calls.append("tip")
+            return "Post one design on LinkedIn today."
+        raise AssertionError("unexpected prompt: " + system[:80])
+
+
+def make_pdf(text: str) -> bytes:
+    """Build a tiny valid text PDF by hand (no extra libraries)."""
+    content = f"BT /F1 12 Tf 50 750 Td ({text}) Tj ET".encode()
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = io.BytesIO()
+    out.write(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objs, 1):
+        offsets.append(out.tell())
+        out.write(b"%d 0 obj\n" % i + obj + b"\nendobj\n")
+    xref = out.tell()
+    out.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1))
+    for off in offsets:
+        out.write(b"%010d 00000 n \n" % off)
+    out.write(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref))
+    return out.getvalue()
+
+
+class AliceTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = DB(os.path.join(self.tmp.name, "t.db"))
+        self.llm = FakeLLM()
+        self.http_calls: list[str] = []
+        self.jobs = JobSearch(httpx.AsyncClient(transport=mock_transport(self.http_calls)))
+        self.alice = Alice(self.db, self.llm, self.jobs)
+
+    async def asyncTearDown(self):
+        await self.jobs.aclose()
+        self.db.close()
+        self.tmp.cleanup()
+
+    async def say(self, text, chat="1"):
+        return await self.alice.handle("telegram", chat, text)
+
+    async def onboard(self, chat="1"):
+        await self.say("/start", chat)
+        for answer in ["Tolu", "I did a UI/UX bootcamp in Ilorin. I know Figma, UI design and Canva, and redesigned "
+                       "a fintech app. I want UI designer internships or remote gigs", "Ilorin, Nigeria, yes remote"]:
+            replies = await self.say(answer, chat)
+        return replies
+
+    async def test_onboarding_builds_profile(self):
+        first = await self.say("hi")
+        self.assertIn("What's your name", first[0])
+        self.assertIn("No sign-up", first[0])
+        second = await self.say("Tolu")
+        self.assertIn("CV", second[0])
+        for answer in ["I did a UI/UX bootcamp. Figma, Canva. Want remote UI gigs", "Ilorin, yes remote"]:
+            replies = await self.say(answer)
+        self.assertIn("Headline", replies[1])
+        user = self.db.get_user("telegram:1")
+        self.assertEqual(user["state"], "ready")
+        self.assertEqual(user["profile"]["name"], "Tolu")
+        self.assertIn("Figma", user["profile"]["skills"])
+
+    async def test_find_uses_only_api_links(self):
+        await self.onboard()
+        reply = (await self.say("find"))[0]
+        user = self.db.get_user("telegram:1")
+        results = user["last_results"]
+        self.assertEqual(len(results), 2)  # bogus pick 42 ignored
+        for job in results:
+            self.assertIn(job["url"], reply)
+            self.assertTrue(job["url"].startswith("https://"))
+        self.assertIn("Why: Uses Figma", reply)
+        self.assertIn("Source:", reply)
+        self.assertNotIn("Senior Backend", reply)  # irrelevant and US-only
+        # Remotive is fetched once and cached (their terms: a few times a day max).
+        await self.say("find")
+        self.assertEqual(sum("remotive" in c for c in self.http_calls), 1)
+
+    async def test_jooble_parsing(self):
+        jobs = await self.jobs.jooble("ui designer", "Nigeria")
+        self.assertEqual(jobs[0].title, "Graphic & UI Designer")
+        self.assertEqual(jobs[0].url, "https://ng.jooble.org/desc/99")
+
+    async def test_proposal_from_last_results(self):
+        await self.onboard()
+        await self.say("find")
+        reply = (await self.say("proposal 1"))[0]
+        self.assertIn("Proposal for", reply)
+        self.assertIn("Apply here: https://", reply)
+        bad = (await self.say("proposal 9"))[0]
+        self.assertIn("don't have a job 9", bad)
+
+    async def test_proposal_waits_for_pasted_job(self):
+        await self.onboard()
+        ask = (await self.say("proposal"))[0]
+        self.assertIn("Paste the job", ask)
+        reply = (await self.say("We need a Canva designer for social media posts, 3 months"))[0]
+        self.assertIn("Here's your proposal", reply)
+        self.assertEqual(self.db.get_user("telegram:1")["state"], "ready")
+
+    async def test_agent_actions_and_memory(self):
+        await self.onboard()
+        replies = await self.say("can you get me some jobs?")
+        self.assertEqual(replies[0], "Let me look.")
+        self.assertIn("Apply:", replies[1])
+        await self.say("I moved to Lagos")
+        self.assertEqual(self.db.get_user("telegram:1")["profile"]["location"], "Lagos")
+        await self.say("update I also know React")
+        self.assertIn("React", self.db.get_user("telegram:1")["profile"]["skills"])
+
+    async def test_practice_session(self):
+        await self.onboard()
+        start = await self.say("practice interview")
+        self.assertIn("Practice: interview", start[0])
+        self.assertEqual(start[1], "Tell me about yourself.")
+        turn = (await self.say("I'm a designer who loves fintech"))[0]
+        self.assertIn("Tip: Be specific", turn)
+        end = (await self.say("end"))[0]
+        self.assertIn("Score", end)
+        self.assertEqual(self.db.get_user("telegram:1")["state"], "ready")
+
+    async def test_daily_schedule_and_digest(self):
+        await self.onboard()
+        msg = (await self.say("daily 8am"))[0]
+        self.assertIn("08:00", msg)
+        sent: list[tuple[str, str]] = []
+
+        async def sender(chat_id, text):
+            sent.append((chat_id, text))
+
+        lagos = dt.timezone(dt.timedelta(hours=1))
+        early = dt.datetime(2026, 12, 14, 7, 59, tzinfo=lagos)
+        on_time = dt.datetime(2026, 12, 14, 8, 0, 30, tzinfo=lagos)
+        self.assertEqual(await tick(self.alice, {"telegram": sender}, early), 0)
+        self.assertEqual(await tick(self.alice, {"telegram": sender}, on_time), 1)
+        self.assertEqual(await tick(self.alice, {"telegram": sender}, on_time), 0)  # once a day
+        self.assertIn("Tip of the day", sent[0][1])
+        self.assertIn("https://", sent[0][1])
+        # Following days: a job already shown is never sent again, until none are left.
+        shown = {u for u in REMOTIVE_URLS + OTHER_URLS if u in sent[0][1]}
+        for day in (15, 16, 17):
+            await tick(self.alice, {"telegram": sender}, dt.datetime(2026, 12, day, 9, 0, tzinfo=lagos))
+            new = {u for u in REMOTIVE_URLS + OTHER_URLS if u in sent[-1][1]}
+            self.assertFalse(new & shown, "a job was repeated")
+            shown |= new
+        self.assertIn("No new matches", sent[-1][1])
+        off = (await self.say("daily off"))[0]
+        self.assertIn("off", off)
+
+    async def test_whatsapp_daily_respects_24h_window(self):
+        await self.alice.handle("whatsapp", "234800", "hi", now=1)
+        self.db.update_user("whatsapp:234800", state="ready", daily_time="08:00", timezone="Africa/Lagos")
+        sent = []
+
+        async def sender(chat_id, text):
+            sent.append(text)
+
+        now = dt.datetime(2026, 12, 14, 9, 0, tzinfo=dt.timezone.utc)
+        self.assertEqual(await tick(self.alice, {"whatsapp": sender}, now), 0)
+        self.assertEqual(sent, [])
+
+    async def test_resume_pdf_onboarding(self):
+        await self.say("start")
+        pdf = make_pdf("Ada Obi. B.Sc. Computer Science, University of Ilorin. Skills: Python, SQL, Excel. "
+                       "Data analysis project on student results.")
+        replies = await self.alice.handle_document("telegram", "1", "cv.pdf", pdf, "application/pdf")
+        self.assertIn("read your CV", replies[0])
+        self.assertIn("where you're based", replies[2])
+        user = self.db.get_user("telegram:1")
+        self.assertEqual(user["state"], "ready")
+        self.assertIn("SQL", user["profile"]["skills"])
+
+    async def test_resume_docx_update(self):
+        from docx import Document
+
+        await self.onboard()
+        doc = Document()
+        doc.add_paragraph("Ada Obi - Data analyst. Skills: Python, SQL, Excel, Power BI. Ilorin, Nigeria.")
+        doc.add_paragraph("Projects: built a dashboard of student results for the department using Power BI.")
+        buf = io.BytesIO()
+        doc.save(buf)
+        replies = await self.alice.handle_document("telegram", "1", "cv.docx", buf.getvalue())
+        self.assertIn("read your CV", replies[0])
+        profile = self.db.get_user("telegram:1")["profile"]
+        self.assertIn("Figma", profile["skills"])  # kept old skills
+        self.assertIn("SQL", profile["skills"])    # added new ones
+
+    async def test_reset(self):
+        await self.onboard()
+        self.assertIn("reset confirm", (await self.say("reset"))[0])
+        await self.say("reset confirm")
+        self.assertIsNone(self.db.get_user("telegram:1"))
+
+
+class ChannelsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_whatsapp_webhook(self):
+        from fastapi.testclient import TestClient
+
+        from alice.channels import whatsapp as wa_mod
+        from alice.config import settings
+
+        settings.whatsapp_verify_token = "verify-me"
+        settings.whatsapp_app_secret = ""
+        tmp = tempfile.TemporaryDirectory()
+        db = DB(os.path.join(tmp.name, "w.db"))
+        outbox: list[dict] = []
+
+        def graph(request: httpx.Request) -> httpx.Response:
+            outbox.append(json.loads(request.content))
+            return httpx.Response(200, json={"messages": [{"id": "x"}]})
+
+        wa = wa_mod.WhatsApp(httpx.AsyncClient(transport=httpx.MockTransport(graph)))
+        jobs = JobSearch(httpx.AsyncClient(transport=mock_transport([])))
+        app = wa_mod.build_app(Alice(db, FakeLLM(), jobs), wa)
+        with TestClient(app) as client:
+            ok = client.get("/webhook", params={"hub.mode": "subscribe", "hub.verify_token": "verify-me",
+                                                "hub.challenge": "123"})
+            self.assertEqual(ok.text, "123")
+            bad = client.get("/webhook", params={"hub.mode": "subscribe", "hub.verify_token": "nope"})
+            self.assertEqual(bad.status_code, 403)
+            msg = {"entry": [{"changes": [{"value": {"messages": [
+                {"from": "2348000000000", "id": "wamid.1", "type": "text", "text": {"body": "hi"}}]}}]}]}
+            self.assertEqual(client.post("/webhook", json=msg).status_code, 200)
+            client.post("/webhook", json=msg)  # duplicate delivery is ignored
+            import time as _t
+            for _ in range(50):
+                if outbox:
+                    break
+                _t.sleep(0.05)
+        self.assertEqual(len(outbox), 1)
+        self.assertEqual(outbox[0]["to"], "2348000000000")
+        self.assertIn("What's your name", outbox[0]["text"]["body"])
+        db.close()
+        tmp.cleanup()
+
+    def test_telegram_app_builds(self):
+        from alice.channels.telegram_bot import build_application
+
+        app = build_application(Alice.__new__(Alice), "123456:TEST-token-for-build-only")
+        self.assertTrue(app.handlers)
+
+
+class LLMClientTest(unittest.IsolatedAsyncioTestCase):
+    async def test_falls_back_after_rate_limit(self):
+        from alice.config import LLMProvider
+        from alice import llm as llm_mod
+
+        hits = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            hits.append(request.url.host)
+            if request.url.host == "main.example":
+                return httpx.Response(429, json={"error": "rate limit"})
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": true}'}}]})
+
+        orig_sleep = llm_mod.asyncio.sleep
+
+        async def no_sleep(_):
+            return None
+
+        llm_mod.asyncio.sleep = no_sleep
+        try:
+            client = LLM([LLMProvider("https://main.example/v1", "k", "m"),
+                          LLMProvider("https://backup.example/v1", "k", "m")])
+            client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            self.assertEqual(await client.chat_json([{"role": "user", "content": "hi"}]), {"ok": True})
+        finally:
+            llm_mod.asyncio.sleep = orig_sleep
+        self.assertEqual(hits.count("main.example"), 3)
+        self.assertEqual(hits[-1], "backup.example")
+
+
+class HelpersTest(unittest.TestCase):
+    def test_parse_time(self):
+        self.assertEqual(parse_time("8am"), "08:00")
+        self.assertEqual(parse_time("7:30pm"), "19:30")
+        self.assertEqual(parse_time("21:05"), "21:05")
+        self.assertIsNone(parse_time("25:00"))
+        self.assertIsNone(parse_time("soon"))
+
+    def test_parse_json(self):
+        self.assertEqual(parse_json('```json\n{"a": 1}\n```'), {"a": 1})
+        self.assertEqual(parse_json('Sure! {"a": 2} hope that helps'), {"a": 2})
+        self.assertEqual(parse_json("nope"), {})
+
+    def test_merge_profile(self):
+        p = merge_profile({"skills": ["Figma"]}, {"skills_add": ["figma", "React"], "location": "Lagos", "bogus": 1})
+        self.assertEqual(p, {"skills": ["Figma", "React"], "location": "Lagos"})
+
+    def test_resume_errors(self):
+        with self.assertRaises(ResumeError):
+            extract_text("cv.doc", b"x" * 200)
+        with self.assertRaises(ResumeError):
+            extract_text("photo.jpg", b"x" * 200)
+        with self.assertRaises(ResumeError):
+            extract_text("cv.txt", b"too short")
+
+    def test_split_message(self):
+        chunks = split_message("a" * 3000 + "\n\n" + "b" * 3000, 4000)
+        self.assertEqual(len(chunks), 2)
+        self.assertTrue(all(len(c) <= 4000 for c in chunks))
+
+    def test_resume_prompt_rewrites_intro(self):
+        self.assertIn("CV/resume", prompts.EXTRACT_RESUME)
+
+
+if __name__ == "__main__":
+    unittest.main()

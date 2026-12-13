@@ -1,0 +1,141 @@
+"""SQLite storage: users, their profile (memory), chat history and seen jobs."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    user_key TEXT PRIMARY KEY,          -- e.g. "telegram:12345" or "whatsapp:23480..."
+    channel TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'new',  -- new | onboarding | ready | practice
+    onboarding_step INTEGER NOT NULL DEFAULT 0,
+    profile TEXT NOT NULL DEFAULT '{}', -- JSON: everything Alice remembers about the user
+    generated_profile TEXT NOT NULL DEFAULT '', -- the tailored profile text
+    daily_time TEXT,                    -- "HH:MM" in the user's timezone, NULL = off
+    timezone TEXT,
+    last_daily_date TEXT,               -- YYYY-MM-DD (user's timezone) of the last digest
+    last_inbound_at REAL,               -- unix time of the user's last message (WhatsApp 24h window)
+    last_results TEXT NOT NULL DEFAULT '[]', -- JSON list of the last jobs shown, for "proposal 2"
+    practice TEXT NOT NULL DEFAULT '{}',     -- JSON: current practice session
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_key TEXT NOT NULL,
+    role TEXT NOT NULL,       -- user | assistant
+    content TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_key, id);
+CREATE TABLE IF NOT EXISTS seen_jobs (
+    user_key TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    seen_at REAL NOT NULL,
+    PRIMARY KEY (user_key, job_id)
+);
+"""
+
+JSON_FIELDS = {"profile", "last_results", "practice"}
+
+
+class DB:
+    def __init__(self, path: str):
+        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        with self._lock:
+            self._conn.executescript(SCHEMA)
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # ---- users -------------------------------------------------------------
+    def get_or_create_user(self, channel: str, chat_id: str) -> dict[str, Any]:
+        key = f"{channel}:{chat_id}"
+        user = self.get_user(key)
+        if user:
+            return user
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO users (user_key, channel, chat_id, created_at) VALUES (?, ?, ?, ?)",
+                (key, channel, str(chat_id), time.time()),
+            )
+            self._conn.commit()
+        return self.get_user(key)  # type: ignore[return-value]
+
+    def get_user(self, user_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM users WHERE user_key = ?", (user_key,)).fetchone()
+        return self._decode(row) if row else None
+
+    def all_users_with_daily(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM users WHERE daily_time IS NOT NULL").fetchall()
+        return [self._decode(r) for r in rows]
+
+    def update_user(self, user_key: str, **fields: Any) -> None:
+        if not fields:
+            return
+        cols, vals = [], []
+        for k, v in fields.items():
+            cols.append(f"{k} = ?")
+            vals.append(json.dumps(v) if k in JSON_FIELDS else v)
+        vals.append(user_key)
+        with self._lock:
+            self._conn.execute(f"UPDATE users SET {', '.join(cols)} WHERE user_key = ?", vals)
+            self._conn.commit()
+
+    def delete_user(self, user_key: str) -> None:
+        with self._lock:
+            for table in ("users", "messages", "seen_jobs"):
+                self._conn.execute(f"DELETE FROM {table} WHERE user_key = ?", (user_key,))
+            self._conn.commit()
+
+    @staticmethod
+    def _decode(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        for k in JSON_FIELDS:
+            try:
+                d[k] = json.loads(d[k]) if d.get(k) else ({} if k != "last_results" else [])
+            except json.JSONDecodeError:
+                d[k] = {} if k != "last_results" else []
+        return d
+
+    # ---- chat history -----------------------------------------------------
+    def add_message(self, user_key: str, role: str, content: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO messages (user_key, role, content, created_at) VALUES (?, ?, ?, ?)",
+                (user_key, role, content[:4000], time.time()),
+            )
+            self._conn.commit()
+
+    def recent_messages(self, user_key: str, limit: int = 12) -> list[dict[str, str]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT role, content FROM messages WHERE user_key = ? ORDER BY id DESC LIMIT ?",
+                (user_key, limit),
+            ).fetchall()
+        return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
+    # ---- seen jobs ----------------------------------------------------------
+    def seen_job_ids(self, user_key: str) -> set[str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT job_id FROM seen_jobs WHERE user_key = ?", (user_key,)).fetchall()
+        return {r["job_id"] for r in rows}
+
+    def mark_jobs_seen(self, user_key: str, job_ids: list[str]) -> None:
+        now = time.time()
+        with self._lock:
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO seen_jobs (user_key, job_id, seen_at) VALUES (?, ?, ?)",
+                [(user_key, j, now) for j in job_ids],
+            )
+            self._conn.commit()

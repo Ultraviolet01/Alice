@@ -1,0 +1,79 @@
+"""Settings, read from environment variables (see .env.example)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _load_dotenv(path: Path) -> None:
+    """Tiny .env loader so no extra dependency is needed."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip().strip('"').strip("'")
+        os.environ.setdefault(key.strip(), value)
+
+
+_load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default).strip()
+
+
+@dataclass
+class LLMProvider:
+    base_url: str
+    api_key: str
+    model: str
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url and self.api_key and self.model)
+
+
+@dataclass
+class Settings:
+    db_path: str = field(default_factory=lambda: _env("ALICE_DB_PATH", "alice.db"))
+    default_timezone: str = field(default_factory=lambda: _env("DEFAULT_TIMEZONE", "Africa/Lagos"))
+    default_location: str = field(default_factory=lambda: _env("DEFAULT_LOCATION", "Nigeria"))
+
+    # Main LLM (any OpenAI-compatible endpoint). Defaults to Groq's free tier.
+    llm: LLMProvider = field(default_factory=lambda: LLMProvider(
+        base_url=_env("LLM_BASE_URL", "https://api.groq.com/openai/v1"),
+        api_key=_env("LLM_API_KEY"),
+        model=_env("LLM_MODEL", "llama-3.3-70b-versatile"),
+    ))
+    # Optional fallback LLM, used when the main one errors or hits its rate limit.
+    llm_fallback: LLMProvider = field(default_factory=lambda: LLMProvider(
+        base_url=_env("LLM_FALLBACK_BASE_URL"),
+        api_key=_env("LLM_FALLBACK_API_KEY"),
+        model=_env("LLM_FALLBACK_MODEL"),
+    ))
+
+    # Job sources: comma-separated subset of remotive,arbeitnow,jooble
+    job_sources: list[str] = field(default_factory=lambda: [
+        s.strip().lower() for s in _env("JOB_SOURCES", "remotive,arbeitnow,jooble").split(",") if s.strip()
+    ])
+    jooble_api_key: str = field(default_factory=lambda: _env("JOOBLE_API_KEY"))
+    # Each Jooble country site has its own key. ng.jooble.org = Nigeria.
+    jooble_host: str = field(default_factory=lambda: _env("JOOBLE_HOST", "ng.jooble.org"))
+
+    telegram_token: str = field(default_factory=lambda: _env("TELEGRAM_BOT_TOKEN"))
+
+    whatsapp_token: str = field(default_factory=lambda: _env("WHATSAPP_TOKEN"))
+    whatsapp_phone_number_id: str = field(default_factory=lambda: _env("WHATSAPP_PHONE_NUMBER_ID"))
+    whatsapp_verify_token: str = field(default_factory=lambda: _env("WHATSAPP_VERIFY_TOKEN"))
+    whatsapp_app_secret: str = field(default_factory=lambda: _env("WHATSAPP_APP_SECRET"))
+    whatsapp_api_version: str = field(default_factory=lambda: _env("WHATSAPP_API_VERSION", "v21.0"))
+
+    # Seconds between daily-update sends, so a burst doesn't hit free-tier rate limits.
+    daily_stagger_seconds: float = field(default_factory=lambda: float(_env("DAILY_STAGGER_SECONDS", "6")))
+
+
+settings = Settings()

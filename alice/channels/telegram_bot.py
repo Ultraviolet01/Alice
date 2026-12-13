@@ -1,0 +1,79 @@
+"""Telegram channel (python-telegram-bot, long polling)."""
+from __future__ import annotations
+
+import logging
+
+from telegram import BotCommand, Update
+from telegram.constants import ChatAction
+from telegram.ext import Application, ContextTypes, MessageHandler, filters
+
+from ..core import Alice
+from . import split_message
+
+log = logging.getLogger(__name__)
+
+COMMANDS = [
+    BotCommand("start", "Set up your profile"),
+    BotCommand("profile", "See your tailored profile"),
+    BotCommand("find", "Find matching opportunities"),
+    BotCommand("proposal", "Write a proposal (e.g. /proposal 2)"),
+    BotCommand("daily", "Daily updates (e.g. /daily 08:00, /daily off)"),
+    BotCommand("practice", "Practise: interview, client, salary, networking"),
+    BotCommand("update", "Tell Alice something new about you"),
+    BotCommand("menu", "Everything Alice can do"),
+]
+
+
+def build_application(alice: Alice, token: str) -> Application:
+    app = Application.builder().token(token).build()
+
+    async def reply_all(update: Update, replies: list[str]) -> None:
+        for reply in replies:
+            for chunk in split_message(reply, 4000):
+                await update.effective_chat.send_message(chunk, disable_web_page_preview=True)
+
+    async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not update.message or not update.message.text:
+            return
+        await update.effective_chat.send_action(ChatAction.TYPING)
+        replies = await alice.handle("telegram", str(update.effective_chat.id), update.message.text)
+        await reply_all(update, replies)
+
+    async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        doc = update.message.document
+        await update.effective_chat.send_message("Reading your file...")
+        await update.effective_chat.send_action(ChatAction.TYPING)
+        if doc.file_size and doc.file_size > 10 * 1024 * 1024:
+            await update.effective_chat.send_message("That file is over 10 MB. Please send a smaller PDF or Word file.")
+            return
+        tg_file = await doc.get_file()
+        data = bytes(await tg_file.download_as_bytearray())
+        replies = await alice.handle_document(
+            "telegram", str(update.effective_chat.id), doc.file_name or "", data, doc.mime_type or ""
+        )
+        await reply_all(update, replies)
+
+    async def on_other(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if update.message:
+            await update.message.reply_text(
+                "I can read text messages and CVs sent as PDF or Word files. Type /menu to see what I can do."
+            )
+
+    app.add_handler(MessageHandler(filters.TEXT, on_text))  # commands included; Alice parses them
+    app.add_handler(MessageHandler(filters.Document.ALL, on_document))
+    app.add_handler(MessageHandler(~filters.TEXT & ~filters.Document.ALL & ~filters.StatusUpdate.ALL, on_other))
+    return app
+
+
+async def set_commands(app: Application) -> None:
+    try:
+        await app.bot.set_my_commands(COMMANDS)
+    except Exception as e:  # not fatal
+        log.warning("couldn't set Telegram commands: %s", e)
+
+
+def make_sender(app: Application):
+    async def send(chat_id: str, text: str) -> None:
+        for chunk in split_message(text, 4000):
+            await app.bot.send_message(chat_id=int(chat_id), text=chunk, disable_web_page_preview=True)
+    return send

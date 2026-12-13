@@ -294,6 +294,9 @@ class JobSearch:
         if "weworkremotely" in settings.job_sources:
             jobs += await self.weworkremotely()
         jobs = dedupe([j for j in jobs if j.url.startswith("http") and is_fresh(j)])
+        remote = remote_wanted(profile, query)
+        if remote is not None:
+            jobs = [j for j in jobs if j.remote == remote]
         scored = [(score_job(j, terms, profile), j) for j in jobs]
         scored = [s for s in scored if s[0] > 0]
         scored.sort(key=lambda s: s[0], reverse=True)
@@ -301,6 +304,29 @@ class JobSearch:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+
+REMOTE_WORDS = ("remote", "work from home", "wfh", "anywhere")
+ONSITE_WORDS = ("on-site", "onsite", "on site", "in-person", "in person", "in office", "office-based",
+                "hybrid", "local", "near me")
+
+
+def remote_wanted(profile: dict[str, Any], query: str = "") -> bool | None:
+    """True: only remote jobs. False: only jobs that aren't remote. None: either.
+
+    Remote is where someone works, not a kind of job, so it's a filter of its own. A
+    query that says remote or on-site wins; otherwise a profile that said no to remote
+    work keeps remote jobs out."""
+    q = query.lower()
+    says_onsite = any(w in q for w in ONSITE_WORDS)
+    says_remote = any(w in q for w in REMOTE_WORDS)
+    if says_remote and not says_onsite:
+        return True
+    if says_onsite and not says_remote:
+        return False
+    if profile.get("remote_ok") is False:
+        return False
+    return None
 
 
 def salary_text(low: Any, high: Any, currency: Any = "", period: Any = "") -> str:

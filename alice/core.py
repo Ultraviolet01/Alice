@@ -13,7 +13,7 @@ from .config import settings
 from .db import DB
 from .llm import LLM, LLMError
 from .resume import ResumeError, extract_text
-from .opportunities import Job, JobSearch, format_job, profile_brief, rank_jobs
+from .opportunities import Job, JobSearch, format_job, profile_brief, rank_jobs, remote_wanted
 
 log = logging.getLogger(__name__)
 
@@ -64,11 +64,29 @@ PRIVACY = (
     "- I keep your profile (name, background, skills, the work you want, location), your settings, "
     "the jobs I've shown you and your recent messages, so I can help you over time.\n"
     "- When you send a CV, I read it once to build your profile. I don't keep the file or its full text.\n"
-    "- To write replies, your messages, profile and CV text are sent to an AI provider ({provider}). "
+    "- To write replies, your messages, profile and CV text are sent to an AI provider ({provider}; "
+    "a backup service is only used if the main one is busy). "
     "Don't send ID numbers, bank details or passwords.\n"
     "- Chat messages are deleted automatically after {days} days.\n"
     "- Send \"reset\" any time to delete everything I know about you."
 )
+
+def says_yes_to_remote(answer: str) -> bool:
+    """'Ilorin, yes remote' -> True. 'Kano, no remote' or 'Lagos, not open to remote' -> False.
+    Whole words only, so a place like Kano doesn't read as a no."""
+    return not re.search(r"\b(no|not|nope|don't|dont|won't|rather not)\b", answer.lower())
+
+
+def provider_hosts() -> str:
+    """Every AI service that may see users' messages: the main one and the fallback."""
+    hosts = []
+    for provider in (settings.llm, settings.llm_fallback):
+        if provider.configured:
+            host = re.sub(r"^https?://([^/]+).*$", r"\1", provider.base_url)
+            if host and host not in hosts:
+                hosts.append(host)
+    return " and ".join(hosts) if hosts else "your configured AI service"
+
 
 TIME_RE = re.compile(r"^(\d{1,2})(?::|\.)?(\d{2})?\s*(am|pm)?$", re.I)
 
@@ -207,8 +225,7 @@ class Alice:
         if user["state"] == "new":
             return self._start_onboarding(user)
         if cmd == "privacy":
-            host = re.sub(r"^https?://([^/]+).*$", r"\1", settings.llm.base_url) or "your configured AI service"
-            return [PRIVACY.format(provider=host, days=settings.message_retention_days)]
+            return [PRIVACY.format(provider=provider_hosts(), days=settings.message_retention_days)]
         if cmd == "reset":
             if arg.lower() == "confirm":
                 self.db.delete_user(key)
@@ -283,7 +300,7 @@ class Alice:
             "background": intro[:300],
             "skills": split_list(intro)[:10],
             "location": raw.get("location", "").split(",")[0],
-            "remote_ok": "no" not in raw.get("location", "").lower(),
+            "remote_ok": says_yes_to_remote(raw.get("location", "")),
             "search_keywords": split_list(intro)[:6],
         }
         if not self.llm.available:
@@ -326,6 +343,9 @@ class Alice:
     async def _find(self, user: dict[str, Any], query: str = "", *, exclude_seen: bool = False,
                     n: int = 5) -> str:
         jobs = await self.find_jobs(user, query, exclude_seen=exclude_seen, n=n)
+        if not jobs and remote_wanted(user["profile"], query) is False:
+            return ("I couldn't find on-site openings near you right now. Most of my sources list remote jobs, "
+                    "so send \"find remote\" plus a role to see those, or \"update I'm open to remote work\".")
         if not jobs:
             return ("I couldn't find matching opportunities right now. Try different words, e.g. "
                     "\"find remote customer support\", or check again later.")

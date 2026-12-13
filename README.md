@@ -6,7 +6,7 @@ skills, course background and preferences, writes them a tailored profile and cu
 finds matching opportunities with real links, sends a daily update at the time they choose, and lets
 them practise interviews and client calls.
 
-Built for the Kwara AI Summit 2.0 hackathon (Work track). Runs entirely on free tiers.
+Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free tiers.
 
 ## What Alice does
 
@@ -37,7 +37,9 @@ WhatsApp (webhook) ─┘                ├─ CV reader: PDF and Word
   proposal, start practice, set a daily time, show profile). The code carries out the action.
 - **No made-up links.** The LLM never writes job details or URLs. It only picks jobs by number from
   what the APIs returned and writes one line on why each fits. Every link comes from the API.
-  Listings older than 45 days are skipped, the user's preferred kinds (internship, freelance,
+  Listings older than 45 days are skipped. Remote work is treated as where someone works, not a
+  kind of job: someone who said no to remote work only gets jobs that aren't remote, and "find
+  remote ..." or "find on-site ..." narrows one search. The user's preferred kinds (internship, freelance,
   part-time, full-time) come first, and every list reminds users that listings come from public job
   boards, aren't verified, and that they should never pay to apply. The same role posted on two
   boards is shown once, and every listing names its source with a link to that board.
@@ -108,11 +110,14 @@ Telegram has no such limit, so it is the main channel for daily updates.
 - **One-to-one only.** On Telegram, Alice only works in private chats, so nobody in a group can see
   someone else's profile or CV details.
 - **CVs.** Alice reads a CV once to build the profile. The file and its full text are not stored.
-- **AI provider.** Messages, profile and CV text are sent to the configured LLM provider to write
-  replies. Users can see this with the `privacy` command, and the first message points to it.
+- **AI providers.** Messages, profile and CV text are sent to the configured LLM provider to write
+  replies, and to the fallback provider when the main one is busy. The `privacy` command names
+  every provider that is set up, and the first message points to it.
 - **Retention.** Chat messages are deleted after `MESSAGE_RETENTION_DAYS` (30 by default).
   `reset confirm` deletes the user's profile, settings, messages and job history immediately.
 - **Storage.** SQLite isn't encrypted by Alice. On a server, keep the database on a private volume.
+- **WhatsApp duplicates.** Meta can deliver the same message more than once. Alice keeps the ids of
+  messages it has handled in the database for a week, so a repeat is ignored even after a restart.
 - **Daily updates** only count as sent once Telegram or WhatsApp accepts the message. Failed sends are
   retried, and Alice stops for the day if the user blocked the bot.
 
@@ -122,7 +127,7 @@ Telegram has no such limit, so it is the main channel for daily updates.
 python -m unittest discover -s tests -v
 ```
 
-37 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+43 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
 Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
 ranking and type filtering, proposals, the agent's actions and memory, practice sessions, daily
 scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), reset and retention,

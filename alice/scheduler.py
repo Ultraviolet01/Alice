@@ -38,6 +38,7 @@ async def run_scheduler(alice: Alice, senders: dict[str, Sender], interval: floa
                 removed = alice.db.prune_messages(settings.message_retention_days)
                 if removed:
                     log.info("deleted %d old chat messages", removed)
+                alice.db.prune_processed(7)  # Meta stops retrying a webhook within a week
                 last_prune = now
         except Exception:
             log.exception("scheduler tick failed")

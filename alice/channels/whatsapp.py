@@ -13,7 +13,6 @@ import asyncio
 import hashlib
 import hmac
 import logging
-from collections import OrderedDict
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -60,7 +59,6 @@ class WhatsApp:
 
 def build_app(alice: Alice, wa: WhatsApp) -> FastAPI:
     app = FastAPI(title="Alice WhatsApp webhook")
-    seen: OrderedDict[str, None] = OrderedDict()  # Meta can deliver the same message twice
     tasks: set[asyncio.Task] = set()  # keep references so background tasks aren't garbage-collected
 
     @app.get("/")
@@ -88,12 +86,11 @@ def build_app(alice: Alice, wa: WhatsApp) -> FastAPI:
         for entry in payload.get("entry", []):
             for change in entry.get("changes", []):
                 for msg in change.get("value", {}).get("messages", []) or []:
+                    # Meta can deliver the same message more than once, also after we restart,
+                    # so the ids we've handled are kept in the database.
                     mid = msg.get("id", "")
-                    if mid in seen:
+                    if mid and not alice.db.claim_message(mid):
                         continue
-                    seen[mid] = None
-                    if len(seen) > 2000:
-                        seen.popitem(last=False)
                     # Answer Meta fast; do the slow LLM work in the background.
                     task = asyncio.create_task(_process(alice, wa, msg))
                     tasks.add(task)

@@ -38,6 +38,12 @@ CREATE TABLE IF NOT EXISTS seen_jobs (
     seen_at REAL NOT NULL,
     PRIMARY KEY (user_key, job_id)
 );
+-- Incoming WhatsApp message ids, so a webhook Meta delivers again (even after a
+-- restart) is answered once. Pruned after a week, when Meta stops retrying.
+CREATE TABLE IF NOT EXISTS processed_messages (
+    message_id TEXT PRIMARY KEY,
+    seen_at REAL NOT NULL
+);
 """
 
 JSON_FIELDS = {"profile", "last_results", "practice"}
@@ -135,6 +141,24 @@ class DB:
     def message_count(self, user_key: str) -> int:
         with self._lock:
             return self._conn.execute("SELECT COUNT(*) FROM messages WHERE user_key = ?", (user_key,)).fetchone()[0]
+
+    # ---- incoming message ids ------------------------------------------------
+    def claim_message(self, message_id: str, now: float | None = None) -> bool:
+        """Record an incoming message id. True the first time, False if it was already handled."""
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO processed_messages (message_id, seen_at) VALUES (?, ?)",
+                (message_id, now if now is not None else time.time()),
+            )
+            self._conn.commit()
+        return cur.rowcount == 1
+
+    def prune_processed(self, older_than_days: int = 7, now: float | None = None) -> int:
+        cutoff = (now if now is not None else time.time()) - older_than_days * 86400
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM processed_messages WHERE seen_at < ?", (cutoff,))
+            self._conn.commit()
+        return cur.rowcount
 
     # ---- seen jobs ----------------------------------------------------------
     def seen_job_ids(self, user_key: str) -> set[str]:

@@ -21,14 +21,14 @@ import httpx  # noqa: E402
 
 from alice import opportunities, prompts  # noqa: E402
 from alice.channels import split_message  # noqa: E402
-from alice.core import Alice, merge_profile, parse_time  # noqa: E402
+from alice.core import Alice, merge_profile, parse_time, says_yes_to_remote  # noqa: E402
 from alice.db import DB  # noqa: E402
 from alice.llm import LLM, parse_json  # noqa: E402
 from alice.opportunities import JobSearch  # noqa: E402
 from alice.resume import ResumeError, extract_text  # noqa: E402
 from alice.channels import DeliveryError  # noqa: E402
 from alice.opportunities import (Job, SOURCE_LINKS, filter_by_type, format_job, is_fresh,  # noqa: E402
-                                 job_kinds, wanted_types)
+                                 job_kinds, remote_wanted, wanted_types)
 from alice.scheduler import tick  # noqa: E402
 
 REMOTIVE = {"jobs": [
@@ -400,6 +400,45 @@ class AliceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("don't keep the file", info)
         self.assertIn("30 days", info)
 
+    async def test_privacy_names_every_ai_provider(self):
+        from alice.config import LLMProvider, settings
+
+        main = LLMProvider("https://api.groq.com/openai/v1", "k1", "llama")
+        backup = LLMProvider("https://generativelanguage.googleapis.com/v1beta/openai", "k2", "gemini")
+        await self.onboard()
+        with mock.patch.object(settings, "llm", main), mock.patch.object(settings, "llm_fallback", backup):
+            info = (await self.say("privacy"))[0]
+        self.assertIn("api.groq.com", info)
+        self.assertIn("generativelanguage.googleapis.com", info)
+        with mock.patch.object(settings, "llm", main), \
+                mock.patch.object(settings, "llm_fallback", LLMProvider("", "", "")):
+            info = (await self.say("privacy"))[0]
+        self.assertIn("(api.groq.com;", info)
+
+    async def test_no_remote_means_no_remote_jobs(self):
+        await self.onboard()
+        user = self.db.get_user("telegram:1")
+        self.db.update_user("telegram:1", profile={**user["profile"], "remote_ok": False})
+        reply = (await self.say("find"))[0]
+        self.assertIn("ng.jooble.org/desc/99", reply)  # the Lagos listing isn't remote
+        for url in REMOTIVE_URLS + [ARBEITNOW["data"][0]["url"]]:
+            self.assertNotIn(url, reply)
+        # Asking for remote in one search still works.
+        reply = (await self.say("find remote ui designer"))[0]
+        self.assertNotIn("ng.jooble.org", reply)
+        self.assertIn("remotive.com", reply)
+
+    async def test_no_remote_and_no_local_source_explains(self):
+        from alice.config import settings
+
+        await self.onboard()
+        user = self.db.get_user("telegram:1")
+        self.db.update_user("telegram:1", profile={**user["profile"], "remote_ok": False})
+        with mock.patch.object(settings, "job_sources", ["remotive", "arbeitnow"]):
+            reply = (await self.say("find"))[0]
+        self.assertIn("on-site openings", reply)
+        self.assertIn("find remote", reply)
+
     async def test_find_says_listings_not_verified(self):
         await self.onboard()
         self.assertIn("haven't verified", (await self.say("find"))[0])
@@ -526,6 +565,36 @@ class ExtraSourcesTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"Source: {source} ({link})", text)
 
 
+class RemoteAndDedupTest(unittest.TestCase):
+    def test_remote_wanted(self):
+        self.assertIs(remote_wanted({}, "remote data analyst"), True)
+        self.assertIs(remote_wanted({"remote_ok": True}, "on-site sales job"), False)
+        self.assertIs(remote_wanted({"remote_ok": False}, ""), False)
+        self.assertIs(remote_wanted({"remote_ok": False}, "remote gigs"), True)  # one search can override
+        self.assertIsNone(remote_wanted({"remote_ok": True}, "designer"))
+        self.assertIsNone(remote_wanted({}, ""))
+
+    def test_remote_answer_reads_whole_words(self):
+        self.assertTrue(says_yes_to_remote("Kano, Nigeria"))  # 'Kano' contains 'no' but isn't a no
+        self.assertTrue(says_yes_to_remote("Ilorin, yes remote"))
+        self.assertFalse(says_yes_to_remote("Lagos, no remote"))
+        self.assertFalse(says_yes_to_remote("Abuja, not open to remote work"))
+        self.assertFalse(says_yes_to_remote("Ibadan, I'd rather not work remotely"))
+
+    def test_processed_message_ids_persist_and_expire(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "d.db")
+            db = DB(path)
+            self.assertTrue(db.claim_message("wamid.A", now=1000))
+            self.assertFalse(db.claim_message("wamid.A", now=1001))
+            db.close()
+            db = DB(path)  # a restart
+            self.assertFalse(db.claim_message("wamid.A", now=1002))
+            self.assertEqual(db.prune_processed(7, now=1000 + 8 * 86400), 1)
+            self.assertTrue(db.claim_message("wamid.A", now=1000 + 8 * 86400))
+            db.close()
+
+
 class ChannelsTest(unittest.IsolatedAsyncioTestCase):
     async def test_whatsapp_webhook(self):
         from fastapi.testclient import TestClient
@@ -575,6 +644,12 @@ class ChannelsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(outbox), 1)
         self.assertEqual(outbox[0]["to"], "2348000000000")
         self.assertIn("What's your name", outbox[0]["text"]["body"])
+        # After a restart (a new app on the same database) Meta's repeat delivery is still ignored.
+        app2 = wa_mod.build_app(Alice(db, FakeLLM(), jobs), wa)
+        with TestClient(app2) as client:
+            self.assertEqual(client.post("/webhook", content=body, headers=headers).status_code, 200)
+            _t.sleep(0.3)
+        self.assertEqual(len(outbox), 1)
         db.close()
         tmp.cleanup()
 

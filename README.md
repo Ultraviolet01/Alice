@@ -19,7 +19,7 @@ Built for the Kwara AI Summit 2.0 hackathon (Work track). Runs entirely on free 
 | Daily updates | `daily 08:00` (or `daily 7:30pm`), `daily off`, `timezone Africa/Lagos`. Only new jobs are sent; nothing repeats. |
 | Conversation practice | `practice interview`, `practice client`, `practice salary`, `practice networking`. One coaching tip per turn, then a score and feedback on `end`. |
 | Free chat | Ask anything about careers. Alice decides when to search, write a proposal, start practice or set a schedule. |
-| Privacy | `reset` deletes everything Alice knows about the user. |
+| Privacy | `privacy` explains what Alice keeps and who processes it. `reset` deletes everything. |
 
 ## How it works
 
@@ -36,6 +36,9 @@ WhatsApp (webhook) ─┘   (the agent)  ├─ CV reader: PDF and Word
   proposal, start practice, set a daily time, show profile). The code carries out the action.
 - **No made-up links.** The LLM never writes job details or URLs. It only picks jobs by number from
   what the APIs returned and writes one line on why each fits. Every link comes from the API.
+  Listings older than 45 days are skipped, the user's preferred kinds (internship, freelance,
+  part-time, full-time) come first, and every list reminds users that listings come from public job
+  boards, aren't verified, and that they should never pay to apply.
 - **Free-tier friendly.** About 1 to 2 LLM calls per action. Remotive is cached for 6 hours and
   Arbeitnow for 1 hour. Daily digests are sent a few seconds apart. If the main LLM is rate-limited,
   Alice retries, then uses the fallback provider.
@@ -78,7 +81,8 @@ python cli.py --cv cv.pdf # same, starting from a CV
 
 1. At [developers.facebook.com](https://developers.facebook.com) create an app, add **WhatsApp**, and
    copy the temporary access token and phone number ID into `WHATSAPP_TOKEN` and
-   `WHATSAPP_PHONE_NUMBER_ID`. Copy the app secret into `WHATSAPP_APP_SECRET` so webhooks are verified.
+   `WHATSAPP_PHONE_NUMBER_ID`. Copy the app secret into `WHATSAPP_APP_SECRET`. It's required: Alice
+   rejects any webhook call that isn't signed with it.
 2. Run `python main.py whatsapp` on a public HTTPS URL (Railway, or ngrok for testing).
 3. In the WhatsApp settings, set the webhook URL to `https://<your-host>/webhook`, the verify token to
    your `WHATSAPP_VERIFY_TOKEN`, and subscribe to `messages`.
@@ -95,16 +99,30 @@ Telegram has no such limit, so it is the main channel for daily updates.
 4. Start command: `python main.py`. For WhatsApp, also generate a public domain for the service
    (Railway sets `PORT`).
 
+## Privacy and safety
+
+- **One-to-one only.** On Telegram, Alice only works in private chats, so nobody in a group can see
+  someone else's profile or CV details.
+- **CVs.** Alice reads a CV once to build the profile. The file and its full text are not stored.
+- **AI provider.** Messages, profile and CV text are sent to the configured LLM provider to write
+  replies. Users can see this with the `privacy` command, and the first message points to it.
+- **Retention.** Chat messages are deleted after `MESSAGE_RETENTION_DAYS` (30 by default).
+  `reset confirm` deletes the user's profile, settings, messages and job history immediately.
+- **Storage.** SQLite isn't encrypted by Alice. On a server, keep the database on a private volume.
+- **Daily updates** only count as sent once Telegram or WhatsApp accepts the message. Failed sends are
+  retried, and Alice stops for the day if the user blocked the bot.
+
 ## Tests
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-21 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. They cover
-the introduction, CV reading (PDF and Word), search and ranking, proposals, the agent's actions and memory,
-practice sessions, daily scheduling (including no repeats and the WhatsApp window), the WhatsApp
-webhook, and LLM fallback.
+30 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
+ranking and type filtering, proposals, the agent's actions and memory, practice sessions, daily
+scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), reset and retention,
+Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
 
 ## Notes
 

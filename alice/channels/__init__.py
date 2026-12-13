@@ -1,3 +1,11 @@
+class DeliveryError(Exception):
+    """A message couldn't be delivered. permanent=True means retrying won't help (e.g. user blocked the bot)."""
+
+    def __init__(self, message: str, permanent: bool = False):
+        super().__init__(message)
+        self.permanent = permanent
+
+
 def split_message(text: str, limit: int = 4000) -> list[str]:
     """Split long text into chunks under the platform limit, preferring paragraph breaks."""
     text = text or ""

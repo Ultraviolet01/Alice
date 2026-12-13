@@ -12,6 +12,7 @@ Sources:
 """
 from __future__ import annotations
 
+import datetime as dt
 import html
 import logging
 import re
@@ -168,14 +169,59 @@ class JobSearch:
         if "jooble" in settings.job_sources:
             # Jooble searches server-side; use the top few terms as keywords.
             jobs += await self.jooble(" ".join(terms[:3]) or "graduate", location)
-        jobs = [j for j in jobs if j.url.startswith("http")]
+        jobs = [j for j in jobs if j.url.startswith("http") and is_fresh(j)]
         scored = [(score_job(j, terms, profile), j) for j in jobs]
         scored = [s for s in scored if s[0] > 0]
         scored.sort(key=lambda s: s[0], reverse=True)
-        return [j for _, j in scored]
+        return filter_by_type([j for _, j in scored], wanted_types(profile, query))
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+
+def is_fresh(job: Job, today: dt.date | None = None) -> bool:
+    """Skip listings older than MAX_JOB_AGE_DAYS when the source gives a date."""
+    try:
+        posted = dt.date.fromisoformat(job.posted[:10])
+    except ValueError:
+        return True
+    return ((today or dt.date.today()) - posted).days <= settings.max_job_age_days
+
+
+TYPE_WORDS = {
+    "internship": ("intern", "internship", "trainee", "graduate programme", "graduate program", "siwes", "nysc"),
+    "freelance": ("freelance", "contract", "contractor", "gig", "project-based", "temporary"),
+    "part-time": ("part-time", "part time", "part_time"),
+    "full-time": ("full-time", "full time", "full_time", "permanent"),
+}
+
+
+def job_kinds(job: Job) -> set[str]:
+    """What kind of opportunity a listing is, from its type field and title. Empty if unclear."""
+    text = f"{job.job_type} {job.title}".lower()
+    return {kind for kind, words in TYPE_WORDS.items() if any(w in text for w in words)}
+
+
+def wanted_types(profile: dict[str, Any], query: str = "") -> set[str]:
+    """The kinds the user asked for. A query that names a kind overrides the profile."""
+    from_query = {k for k, words in TYPE_WORDS.items() if any(w in query.lower() for w in words)}
+    if from_query:
+        return from_query
+    raw = " ".join(map(str, profile.get("opportunity_types") or [])).lower()
+    return {k for k, words in TYPE_WORDS.items() if any(w in raw for w in words)}
+
+
+def filter_by_type(jobs: list[Job], wanted: set[str], minimum: int = 3) -> list[Job]:
+    """Keep jobs of the wanted kinds (or of unclear kind). If that leaves too few, put
+    matching kinds first and the rest after, rather than showing nothing."""
+    if not wanted:
+        return jobs
+    keep = [j for j in jobs if not job_kinds(j) or job_kinds(j) & wanted]
+    if len(keep) >= minimum:
+        exact = [j for j in keep if job_kinds(j) & wanted]
+        return exact + [j for j in keep if j not in exact]
+    rest = [j for j in jobs if j not in keep]
+    return keep + rest
 
 
 STOPWORDS = {"and", "or", "the", "a", "an", "of", "in", "for", "with", "to", "i", "my", "jobs", "job", "work"}

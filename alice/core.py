@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -16,15 +17,27 @@ from .opportunities import Job, JobSearch, format_job, profile_brief, rank_jobs
 
 log = logging.getLogger(__name__)
 
+NOT_VERIFIED = ("Note: these come from public job boards and I haven't verified them. Check the company "
+                "before you apply, and never pay a fee to apply for a job.")
+
+
+@dataclass
+class Digest:
+    text: str
+    jobs: list[Job]
+    day: str
+
 ONBOARDING = [
     ("name", "Hi, I'm Alice 👋 I help you turn what you've learned into real opportunities: a strong profile, "
              "proposals that get replies, matching jobs with links, daily updates and interview practice.\n\n"
-             "No sign-up needed, just a quick introduction. What's your name?"),
+             "No sign-up needed, just a quick introduction. (I remember what you tell me so I can help you. "
+             "Send \"privacy\" to see what I keep, or \"reset\" to delete it all.)\n\nWhat's your name?"),
     ("intro", "Nice to meet you, {name}! Tell me a little about yourself in one message:\n"
               "- what you studied or trained in\n"
               "- your skills\n"
               "- the kind of work you want (e.g. remote design gigs, a data internship)\n\n"
-              "Or just send your CV as a PDF or Word file and I'll read it."),
+              "Or just send your CV as a PDF or Word file and I'll read it. I only keep the profile I build "
+              "from it, not the file itself."),
     ("location", "Last one: where are you based, and are you open to remote work? (e.g. \"Ilorin, yes remote\")"),
 ]
 
@@ -38,12 +51,24 @@ MENU = (
     "practice interview: practise an interview (also: client, salary, networking). \"end\" to finish\n"
     "update I also know React: tell me something new about you\n"
     "Send your CV (PDF or Word) any time and I'll update your profile from it\n"
+    "privacy: what I keep about you and who processes it\n"
     "reset: delete everything I know about you"
 )
 
 PROFILE_KEYS = {"name", "background", "skills", "experience_level", "experience", "desired_roles",
                 "opportunity_types", "location", "remote_ok", "goals", "search_keywords", "notes"}
 LIST_KEYS = {"skills", "desired_roles", "opportunity_types", "search_keywords", "notes"}
+
+PRIVACY = (
+    "Your privacy:\n"
+    "- I keep your profile (name, background, skills, the work you want, location), your settings, "
+    "the jobs I've shown you and your recent messages, so I can help you over time.\n"
+    "- When you send a CV, I read it once to build your profile. I don't keep the file or its full text.\n"
+    "- To write replies, your messages, profile and CV text are sent to an AI provider ({provider}). "
+    "Don't send ID numbers, bank details or passwords.\n"
+    "- Chat messages are deleted automatically after {days} days.\n"
+    "- Send \"reset\" any time to delete everything I know about you."
+)
 
 TIME_RE = re.compile(r"^(\d{1,2})(?::|\.)?(\d{2})?\s*(am|pm)?$", re.I)
 
@@ -110,6 +135,8 @@ class Alice:
         except Exception:
             log.exception("handler failure")
             replies = ["Sorry, something went wrong on my side. Please try again."]
+        if self.db.get_user(key) is None:
+            return replies  # the user just deleted their data: store nothing about this exchange
         self.db.add_message(key, "user", text)
         for r in replies:
             self.db.add_message(key, "assistant", r)
@@ -152,7 +179,7 @@ class Alice:
         if raw.get("name"):
             base["name"] = raw["name"]
         profile = merge_profile(base, structured)
-        profile["_raw"] = {**raw, "cv": text[:4000]}
+        profile.pop("_raw", None)  # keep only the structured profile, never the CV text or file
         self.db.update_user(user["user_key"], profile=profile, state="ready")
         user = self.db.get_user(user["user_key"])
         generated = await self._generate_profile(user)
@@ -179,6 +206,9 @@ class Alice:
             return self._start_onboarding(user)
         if user["state"] == "new":
             return self._start_onboarding(user)
+        if cmd == "privacy":
+            host = re.sub(r"^https?://([^/]+).*$", r"\1", settings.llm.base_url) or "your configured AI service"
+            return [PRIVACY.format(provider=host, days=settings.message_retention_days)]
         if cmd == "reset":
             if arg.lower() == "confirm":
                 self.db.delete_user(key)
@@ -236,8 +266,7 @@ class Alice:
 
         # All answers in: structure them, then write the tailored profile.
         structured = await self._extract_profile(raw)
-        profile = merge_profile({"name": profile.get("name")}, structured)
-        profile["_raw"] = raw
+        profile = merge_profile({"name": profile.get("name")}, structured)  # raw answers are not kept
         self.db.update_user(user["user_key"], profile=profile, state="ready", onboarding_step=step)
         user = self.db.get_user(user["user_key"])
         generated = await self._generate_profile(user)
@@ -302,19 +331,22 @@ class Alice:
                     "\"find remote customer support\", or check again later.")
         head = f"Here are {len(jobs)} opportunities that match you" + (f" for \"{query}\"" if query else "") + ":"
         body = "\n\n".join(format_job(i + 1, j) for i, j in enumerate(jobs))
-        return f"{head}\n\n{body}\n\nWant a proposal for one? Send \"proposal 1\" (or 2, 3...)."
+        return f"{head}\n\n{body}\n\nWant a proposal for one? Send \"proposal 1\" (or 2, 3...).\n{NOT_VERIFIED}"
 
     async def find_jobs(self, user: dict[str, Any], query: str = "", *, exclude_seen: bool = False,
-                        n: int = 5) -> list[Job]:
+                        n: int = 5, record: bool = True) -> list[Job]:
         candidates = await self.jobs.candidates(user["profile"], query)
         if exclude_seen:
             seen = self.db.seen_job_ids(user["user_key"])
             candidates = [j for j in candidates if j.id not in seen]
         picked = await rank_jobs(self.llm, user["profile"], candidates, n=n)
-        if picked:
-            self.db.update_user(user["user_key"], last_results=[j.to_dict() for j in picked])
-            self.db.mark_jobs_seen(user["user_key"], [j.id for j in picked])
+        if picked and record:
+            self._record_shown(user, picked)
         return picked
+
+    def _record_shown(self, user: dict[str, Any], jobs: list[Job]) -> None:
+        self.db.update_user(user["user_key"], last_results=[j.to_dict() for j in jobs])
+        self.db.mark_jobs_seen(user["user_key"], [j.id for j in jobs])
 
     # ---------------------------------------------------------------- proposals
     async def _proposal_command(self, user: dict[str, Any], arg: str) -> list[str]:
@@ -382,15 +414,15 @@ class Alice:
             return False
         return local.strftime("%H:%M") >= user["daily_time"]
 
-    async def daily_digest(self, user: dict[str, Any], now: dt.datetime | None = None) -> str:
+    async def prepare_digest(self, user: dict[str, Any], now: dt.datetime | None = None) -> "Digest":
+        """Build today's digest without recording anything. Call confirm_digest once it's delivered."""
         local = (now or dt.datetime.now(dt.timezone.utc)).astimezone(self._user_tz(user))
-        self.db.update_user(user["user_key"], last_daily_date=local.date().isoformat())
         name = user["profile"].get("name") or "there"
-        jobs = await self.find_jobs(user, exclude_seen=True, n=3)
+        jobs = await self.find_jobs(user, exclude_seen=True, n=3, record=False)
         parts = [f"Good day, {name}! Your Alice update for {local.strftime('%a %d %b')}:"]
         if jobs:
             parts.append("\n\n".join(format_job(i + 1, j) for i, j in enumerate(jobs)))
-            parts.append("Send \"proposal 1\" (or 2, 3) and I'll write your application.")
+            parts.append("Send \"proposal 1\" (or 2, 3) and I'll write your application.\n" + NOT_VERIFIED)
         else:
             parts.append("No new matches today. Try \"find\" with other words, or \"practice interview\" to stay sharp.")
         try:
@@ -401,9 +433,17 @@ class Alice:
             parts.append("Tip of the day: " + tip)
         except LLMError:
             pass
-        text = "\n\n".join(parts)
-        self.db.add_message(user["user_key"], "assistant", text)
-        return text
+        return Digest(text="\n\n".join(parts), jobs=jobs, day=local.date().isoformat())
+
+    def confirm_digest(self, user: dict[str, Any], digest: "Digest") -> None:
+        """The digest reached the user: record the day, the jobs shown and the message."""
+        self.db.update_user(user["user_key"], last_daily_date=digest.day)
+        if digest.jobs:
+            self._record_shown(user, digest.jobs)
+        self.db.add_message(user["user_key"], "assistant", digest.text)
+
+    def skip_digest_today(self, user: dict[str, Any], day: str) -> None:
+        self.db.update_user(user["user_key"], last_daily_date=day)
 
     # ---------------------------------------------------------------- practice
     async def _start_practice(self, user: dict[str, Any], arg: str) -> list[str]:

@@ -125,6 +125,17 @@ class DB:
             ).fetchall()
         return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
 
+    def prune_messages(self, older_than_days: int, now: float | None = None) -> int:
+        cutoff = (now or time.time()) - older_than_days * 86400
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM messages WHERE created_at < ?", (cutoff,))
+            self._conn.commit()
+        return cur.rowcount
+
+    def message_count(self, user_key: str) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT COUNT(*) FROM messages WHERE user_key = ?", (user_key,)).fetchone()[0]
+
     # ---- seen jobs ----------------------------------------------------------
     def seen_job_ids(self, user_key: str) -> set[str]:
         with self._lock:

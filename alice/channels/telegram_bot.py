@@ -8,7 +8,9 @@ from telegram.constants import ChatAction
 from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 from ..core import Alice
-from . import split_message
+from telegram.error import Forbidden, RetryAfter, TelegramError
+
+from . import DeliveryError, split_message
 
 log = logging.getLogger(__name__)
 
@@ -59,9 +61,19 @@ def build_application(alice: Alice, token: str) -> Application:
                 "I can read text messages and CVs sent as PDF or Word files. Type /menu to see what I can do."
             )
 
-    app.add_handler(MessageHandler(filters.TEXT, on_text))  # commands included; Alice parses them
-    app.add_handler(MessageHandler(filters.Document.ALL, on_document))
-    app.add_handler(MessageHandler(~filters.TEXT & ~filters.Document.ALL & ~filters.StatusUpdate.ALL, on_other))
+    async def on_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        # Profiles and CVs are private, so Alice never works inside group chats.
+        if update.message:
+            await update.message.reply_text(
+                "For your privacy I only chat one-to-one. Message me directly to get started."
+            )
+
+    private = filters.ChatType.PRIVATE
+    app.add_handler(MessageHandler(private & filters.TEXT, on_text))  # commands included; Alice parses them
+    app.add_handler(MessageHandler(private & filters.Document.ALL, on_document))
+    app.add_handler(MessageHandler(private & ~filters.TEXT & ~filters.Document.ALL & ~filters.StatusUpdate.ALL, on_other))
+    # In groups, only answer commands, and only to point people to a private chat.
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.COMMAND, on_group))
     return app
 
 
@@ -75,5 +87,12 @@ async def set_commands(app: Application) -> None:
 def make_sender(app: Application):
     async def send(chat_id: str, text: str) -> None:
         for chunk in split_message(text, 4000):
-            await app.bot.send_message(chat_id=int(chat_id), text=chunk, disable_web_page_preview=True)
+            try:
+                await app.bot.send_message(chat_id=int(chat_id), text=chunk, disable_web_page_preview=True)
+            except Forbidden as e:  # the user blocked the bot or deleted the chat
+                raise DeliveryError(f"Telegram: {e}", permanent=True) from e
+            except RetryAfter as e:
+                raise DeliveryError(f"Telegram rate limit: {e}") from e
+            except TelegramError as e:
+                raise DeliveryError(f"Telegram: {e}") from e
     return send

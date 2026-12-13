@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 
 from ..config import settings
 from ..core import Alice
-from . import split_message
+from . import DeliveryError, split_message
 
 log = logging.getLogger(__name__)
 GRAPH = "https://graph.facebook.com"
@@ -44,7 +44,10 @@ class WhatsApp:
                       "text": {"body": chunk, "preview_url": False}},
             )
             if r.status_code >= 400:
-                log.warning("WhatsApp send failed (%s): %s", r.status_code, r.text[:300])
+                # 429 and 5xx are worth retrying; other 4xx (bad number, outside the 24h window,
+                # user blocked) won't succeed on retry.
+                permanent = r.status_code < 500 and r.status_code != 429
+                raise DeliveryError(f"WhatsApp send failed ({r.status_code}): {r.text[:300]}", permanent=permanent)
 
     async def download_media(self, media_id: str) -> bytes:
         meta = await self.client.get(f"{self.base}/{media_id}", headers=self.headers)
@@ -78,6 +81,9 @@ def build_app(alice: Alice, wa: WhatsApp) -> FastAPI:
             expected = "sha256=" + hmac.new(settings.whatsapp_app_secret.encode(), body, hashlib.sha256).hexdigest()
             if not hmac.compare_digest(expected, request.headers.get("X-Hub-Signature-256", "")):
                 raise HTTPException(status_code=401, detail="bad signature")
+        elif not settings.whatsapp_allow_unsigned:
+            # No app secret means we can't prove the request came from Meta, so refuse it.
+            raise HTTPException(status_code=401, detail="webhook signing not configured")
         payload = await request.json()
         for entry in payload.get("entry", []):
             for change in entry.get("changes", []):
@@ -115,6 +121,11 @@ async def _process(alice: Alice, wa: WhatsApp, msg: dict) -> None:
             replies = ["I can read text messages and CVs sent as PDF or Word files. Type \"menu\" to see what I can do."]
         for reply in replies:
             await wa.send(sender, reply)
+    except DeliveryError as e:
+        log.warning("WhatsApp reply to %s not delivered: %s", sender, e)
     except Exception:
         log.exception("WhatsApp message failed")
-        await wa.send(sender, "Sorry, something went wrong on my side. Please try again.")
+        try:
+            await wa.send(sender, "Sorry, something went wrong on my side. Please try again.")
+        except DeliveryError:
+            pass

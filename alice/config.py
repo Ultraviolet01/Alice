@@ -70,7 +70,14 @@ class Settings:
     whatsapp_phone_number_id: str = field(default_factory=lambda: _env("WHATSAPP_PHONE_NUMBER_ID"))
     whatsapp_verify_token: str = field(default_factory=lambda: _env("WHATSAPP_VERIFY_TOKEN"))
     whatsapp_app_secret: str = field(default_factory=lambda: _env("WHATSAPP_APP_SECRET"))
+    # Only for local testing: accept webhook calls that aren't signed by Meta. Never in production.
+    whatsapp_allow_unsigned: bool = field(default_factory=lambda: _env("WHATSAPP_ALLOW_UNSIGNED").lower() == "true")
     whatsapp_api_version: str = field(default_factory=lambda: _env("WHATSAPP_API_VERSION", "v21.0"))
+
+    # Chat messages older than this are deleted automatically.
+    message_retention_days: int = field(default_factory=lambda: int(_env("MESSAGE_RETENTION_DAYS", "30")))
+    # Jobs posted longer ago than this are skipped (when the source gives a date).
+    max_job_age_days: int = field(default_factory=lambda: int(_env("MAX_JOB_AGE_DAYS", "45")))
 
     # Seconds between daily-update sends, so a burst doesn't hit free-tier rate limits.
     daily_stagger_seconds: float = field(default_factory=lambda: float(_env("DAILY_STAGGER_SECONDS", "6")))

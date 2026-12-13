@@ -25,6 +25,8 @@ from alice.db import DB  # noqa: E402
 from alice.llm import LLM, parse_json  # noqa: E402
 from alice.opportunities import JobSearch  # noqa: E402
 from alice.resume import ResumeError, extract_text  # noqa: E402
+from alice.channels import DeliveryError  # noqa: E402
+from alice.opportunities import Job, filter_by_type, is_fresh, job_kinds, wanted_types  # noqa: E402
 from alice.scheduler import tick  # noqa: E402
 
 REMOTIVE = {"jobs": [
@@ -44,7 +46,7 @@ REMOTIVE = {"jobs": [
 ARBEITNOW = {"data": [
     {"slug": "ux-intern-berlin", "company_name": "Flow GmbH", "title": "UX Design Intern", "description": "Figma, user research",
      "remote": True, "url": "https://www.arbeitnow.com/jobs/ux-intern-berlin", "tags": ["design"], "job_types": ["internship"],
-     "location": "Berlin", "created_at": 1765400000},
+     "location": "Berlin", "created_at": 1796860800},
 ]}
 JOOBLE = {"totalCount": 1, "jobs": [
     {"id": 99, "title": "Graphic &amp; UI Designer", "location": "Lagos", "snippet": "Figma and Canva skills needed",
@@ -320,9 +322,84 @@ class AliceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_reset(self):
         await self.onboard()
+        await self.say("find")
         self.assertIn("reset confirm", (await self.say("reset"))[0])
         await self.say("reset confirm")
         self.assertIsNone(self.db.get_user("telegram:1"))
+        self.assertEqual(self.db.message_count("telegram:1"), 0)   # nothing written back after delete
+        self.assertEqual(self.db.seen_job_ids("telegram:1"), set())
+
+    async def test_privacy_command_and_no_cv_text_kept(self):
+        reply = (await self.say("hi"))[0]
+        self.assertIn("privacy", reply)
+        await self.say("Ada")
+        pdf = make_pdf("Ada Obi. B.Sc. Computer Science, University of Ilorin. Skills: Python, SQL, Excel. "
+                       "Data analysis project on student results.")
+        await self.alice.handle_document("telegram", "1", "cv.pdf", pdf, "application/pdf")
+        profile = self.db.get_user("telegram:1")["profile"]
+        self.assertNotIn("_raw", profile)
+        self.assertNotIn("student results", json.dumps(profile))
+        info = (await self.say("privacy"))[0]
+        self.assertIn("don't keep the file", info)
+        self.assertIn("30 days", info)
+
+    async def test_find_says_listings_not_verified(self):
+        await self.onboard()
+        self.assertIn("haven't verified", (await self.say("find"))[0])
+
+    async def test_digest_only_marked_after_delivery(self):
+        await self.onboard()
+        await self.say("daily 08:00")
+        lagos = dt.timezone(dt.timedelta(hours=1))
+        now = dt.datetime(2026, 12, 14, 8, 5, tzinfo=lagos)
+        attempts = []
+
+        async def flaky(chat_id, text):
+            attempts.append(text)
+            raise DeliveryError("network down")
+
+        self.assertEqual(await tick(self.alice, {"telegram": flaky}, now, backoff=0), 0)
+        self.assertEqual(len(attempts), 3)  # retried within the round
+        user = self.db.get_user("telegram:1")
+        self.assertIsNone(user["last_daily_date"])          # not marked as sent
+        self.assertEqual(self.db.seen_job_ids("telegram:1"), set())  # jobs not marked as shown
+        delivered = []
+
+        async def ok(chat_id, text):
+            delivered.append(text)
+
+        self.assertEqual(await tick(self.alice, {"telegram": ok}, now, backoff=0), 1)
+        self.assertEqual(self.db.get_user("telegram:1")["last_daily_date"], "2026-12-14")
+        self.assertTrue(self.db.seen_job_ids("telegram:1"))
+
+    async def test_digest_gives_up_on_permanent_failure(self):
+        await self.onboard()
+        await self.say("daily 08:00")
+        now = dt.datetime(2026, 12, 14, 8, 5, tzinfo=dt.timezone(dt.timedelta(hours=1)))
+        calls = []
+
+        async def blocked(chat_id, text):
+            calls.append(1)
+            raise DeliveryError("user blocked the bot", permanent=True)
+
+        await tick(self.alice, {"telegram": blocked}, now, backoff=0)
+        self.assertEqual(len(calls), 1)  # no pointless retries
+        self.assertEqual(self.db.get_user("telegram:1")["last_daily_date"], "2026-12-14")
+        await tick(self.alice, {"telegram": blocked}, now, backoff=0)
+        self.assertEqual(len(calls), 1)  # nothing more today
+
+    async def test_internship_preference_is_enforced(self):
+        await self.onboard()  # fake profile asks for internships
+        candidates = await self.jobs.candidates(self.db.get_user("telegram:1")["profile"], "internship")
+        self.assertEqual(candidates[0].title, "UX Design Intern")
+        self.assertTrue(all("intern" in j.title.lower() or not job_kinds(j) for j in candidates[:1]))
+
+    async def test_old_messages_are_pruned(self):
+        await self.onboard()
+        self.assertGreater(self.db.message_count("telegram:1"), 0)
+        removed = self.db.prune_messages(30, now=dt.datetime.now().timestamp() + 31 * 86400)
+        self.assertGreater(removed, 0)
+        self.assertEqual(self.db.message_count("telegram:1"), 0)
 
 
 class ChannelsTest(unittest.IsolatedAsyncioTestCase):
@@ -333,7 +410,8 @@ class ChannelsTest(unittest.IsolatedAsyncioTestCase):
         from alice.config import settings
 
         settings.whatsapp_verify_token = "verify-me"
-        settings.whatsapp_app_secret = ""
+        settings.whatsapp_app_secret = "app-secret"
+        settings.whatsapp_allow_unsigned = False
         tmp = tempfile.TemporaryDirectory()
         db = DB(os.path.join(tmp.name, "w.db"))
         outbox: list[dict] = []
@@ -353,8 +431,18 @@ class ChannelsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bad.status_code, 403)
             msg = {"entry": [{"changes": [{"value": {"messages": [
                 {"from": "2348000000000", "id": "wamid.1", "type": "text", "text": {"body": "hi"}}]}}]}]}
-            self.assertEqual(client.post("/webhook", json=msg).status_code, 200)
-            client.post("/webhook", json=msg)  # duplicate delivery is ignored
+            import hashlib
+            import hmac
+            body = json.dumps(msg).encode()
+            sig = "sha256=" + hmac.new(b"app-secret", body, hashlib.sha256).hexdigest()
+            headers = {"Content-Type": "application/json", "X-Hub-Signature-256": sig}
+            self.assertEqual(client.post("/webhook", content=body).status_code, 401)  # unsigned
+            self.assertEqual(client.post("/webhook", content=body, headers={**headers, "X-Hub-Signature-256": "sha256=bad"}).status_code, 401)
+            self.assertEqual(client.post("/webhook", content=body, headers=headers).status_code, 200)
+            client.post("/webhook", content=body, headers=headers)  # duplicate delivery is ignored
+            settings.whatsapp_app_secret = ""
+            self.assertEqual(client.post("/webhook", content=body).status_code, 401)  # no secret set: refuse
+            settings.whatsapp_app_secret = "app-secret"
             import time as _t
             for _ in range(50):
                 if outbox:
@@ -366,11 +454,27 @@ class ChannelsTest(unittest.IsolatedAsyncioTestCase):
         db.close()
         tmp.cleanup()
 
-    def test_telegram_app_builds(self):
+    def test_telegram_only_answers_private_chats(self):
         from alice.channels.telegram_bot import build_application
 
         app = build_application(Alice.__new__(Alice), "123456:TEST-token-for-build-only")
-        self.assertTrue(app.handlers)
+        handlers = app.handlers[0]
+        texts = [repr(h.filters) for h in handlers]
+        self.assertEqual(len(handlers), 4)
+        for f in texts[:3]:
+            self.assertIn("ChatType.PRIVATE", f)
+        self.assertIn("GROUPS", texts[3])
+
+    async def test_whatsapp_send_failure_raises(self):
+        from alice.channels import whatsapp as wa_mod
+
+        def graph(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, json={"error": {"code": 131047}})
+
+        wa = wa_mod.WhatsApp(httpx.AsyncClient(transport=httpx.MockTransport(graph)))
+        with self.assertRaises(DeliveryError) as ctx:
+            await wa.send("2348000000000", "hello")
+        self.assertTrue(ctx.exception.permanent)
 
 
 class LLMClientTest(unittest.IsolatedAsyncioTestCase):
@@ -404,6 +508,23 @@ class LLMClientTest(unittest.IsolatedAsyncioTestCase):
 
 
 class HelpersTest(unittest.TestCase):
+    def test_job_type_filter(self):
+        intern = Job("a", "Marketing Intern", "X", "Lagos", "https://a", "T")
+        full = Job("b", "Marketing Manager", "X", "Lagos", "https://b", "T", job_type="full_time")
+        unclear = Job("c", "Marketing Assistant", "X", "Lagos", "https://c", "T")
+        wanted = wanted_types({"opportunity_types": ["internship", "remote"]})
+        self.assertEqual(wanted, {"internship"})
+        self.assertEqual(filter_by_type([full, unclear, intern, intern], wanted), [intern, intern, unclear])
+        # Too few matches: nothing is hidden, but matching kinds come first.
+        self.assertEqual(filter_by_type([full, intern], wanted), [intern, full])
+        self.assertEqual(wanted_types({"opportunity_types": ["internship"]}, "freelance gigs"), {"freelance"})
+
+    def test_is_fresh(self):
+        today = dt.date(2026, 12, 13)
+        self.assertTrue(is_fresh(Job("a", "t", "c", "l", "https://a", "s", posted="2026-12-01"), today))
+        self.assertFalse(is_fresh(Job("a", "t", "c", "l", "https://a", "s", posted="2026-09-01"), today))
+        self.assertTrue(is_fresh(Job("a", "t", "c", "l", "https://a", "s", posted=""), today))
+
     def test_parse_time(self):
         self.assertEqual(parse_time("8am"), "08:00")
         self.assertEqual(parse_time("7:30pm"), "19:30")

@@ -35,6 +35,8 @@ async def main(mode: str) -> None:
     use_whatsapp = mode in ("all", "whatsapp") and settings.whatsapp_token and settings.whatsapp_phone_number_id
     if mode == "telegram" and not use_telegram:
         sys.exit("Set TELEGRAM_BOT_TOKEN in .env first.")
+    if use_whatsapp and not settings.whatsapp_app_secret and not settings.whatsapp_allow_unsigned:
+        sys.exit("Set WHATSAPP_APP_SECRET so Alice can check that webhook calls really come from Meta.")
     if mode == "whatsapp" and not use_whatsapp:
         sys.exit("Set WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_VERIFY_TOKEN in .env first.")
     if not (use_telegram or use_whatsapp):

@@ -900,7 +900,7 @@ class LLMClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await client.chat_json([{"role": "user", "content": "hi"}]), {"ok": True})
         finally:
             llm_mod.asyncio.sleep = orig_sleep
-        self.assertEqual(hits.count("main.example"), 3)
+        self.assertEqual(hits.count("main.example"), 1)  # a backup is set, so no waiting on the main one
         self.assertEqual(hits[-1], "backup.example")
 
 
@@ -1203,6 +1203,71 @@ class EmailTest(AliceBase):
         self.assertEqual(drop_banned_sentences("Hi. I'm from Nigeria. Bye."), "Hi. Bye.")
         self.assertIsNone(pick_portfolio("Worked at paystack.com. ada@gmail.com"))
         self.assertEqual(pick_portfolio("Portfolio: adaobi.dev"), "https://adaobi.dev")
+
+
+class ProviderChainTests(unittest.IsolatedAsyncioTestCase):
+    def providers(self):
+        from alice.config import LLMProvider
+        return [LLMProvider(f"https://{h}/v1", "key", "m") for h in
+                ("api.groq.com", "generativelanguage.googleapis.com", "api.z.ai", "integrate.api.nvidia.com")]
+
+    async def run_chain(self, statuses):
+        """statuses maps host -> HTTP status; 200 answers with the host's name."""
+        calls = []
+
+        def handler(request):
+            host = request.url.host
+            calls.append(host)
+            code = statuses.get(host, 200)
+            if code != 200:
+                return httpx.Response(code, json={"error": "nope"})
+            return httpx.Response(200, json={"choices": [{"message": {"content": host}}]})
+
+        llm = LLM(providers=self.providers())
+        await llm._client.aclose()
+        llm._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            with mock.patch("alice.llm.asyncio.sleep", new=mock.AsyncMock()):
+                answer = await llm.chat([{"role": "user", "content": "hi"}])
+        finally:
+            await llm.aclose()
+        return answer, calls
+
+    async def test_out_of_quota_moves_straight_to_the_next_service(self):
+        answer, calls = await self.run_chain({"api.groq.com": 429, "generativelanguage.googleapis.com": 429})
+        self.assertEqual(answer, "api.z.ai")
+        self.assertEqual(calls, ["api.groq.com", "generativelanguage.googleapis.com", "api.z.ai"])
+
+    async def test_bad_key_falls_through_to_nvidia(self):
+        answer, calls = await self.run_chain({"api.groq.com": 401, "generativelanguage.googleapis.com": 404,
+                                              "api.z.ai": 500})
+        self.assertEqual(answer, "integrate.api.nvidia.com")
+        self.assertEqual(calls.count("api.z.ai"), 2)  # one retry for a server hiccup
+
+    async def test_chain_order_and_privacy_names_every_service(self):
+        from alice.config import LLMProvider, settings
+        from alice.core import provider_hosts
+
+        main, gemini, zai, nvidia = self.providers()
+        with mock.patch.object(settings, "llm", main), mock.patch.object(settings, "llm_fallback", gemini), \
+                mock.patch.object(settings, "llm_zai", zai), mock.patch.object(settings, "llm_nvidia", nvidia):
+            self.assertEqual(settings.llm_chain, [main, gemini, zai, nvidia])
+            self.assertEqual(provider_hosts(), "api.groq.com, generativelanguage.googleapis.com, "
+                                               "api.z.ai and integrate.api.nvidia.com")
+        with mock.patch.object(settings, "llm", main), \
+                mock.patch.object(settings, "llm_fallback", LLMProvider("", "", "")), \
+                mock.patch.object(settings, "llm_zai", LLMProvider("https://api.z.ai/api/paas/v4", "", "glm")), \
+                mock.patch.object(settings, "llm_nvidia", nvidia):
+            self.assertEqual(settings.llm_chain, [main, nvidia])  # Z.ai has no key, so it's skipped
+
+    def test_defaults_for_zai_and_nvidia(self):
+        from alice.config import Settings
+
+        with mock.patch.dict(os.environ, {"ZAI_API_KEY": "z", "NVIDIA_API_KEY": "n"}):
+            s = Settings()
+        self.assertEqual(s.llm_zai.base_url, "https://api.z.ai/api/paas/v4")
+        self.assertEqual(s.llm_nvidia.base_url, "https://integrate.api.nvidia.com/v1")
+        self.assertTrue(s.llm_zai.configured and s.llm_nvidia.configured)
 
 
 if __name__ == "__main__":

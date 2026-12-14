@@ -119,14 +119,15 @@ def says_yes_to_remote(answer: str) -> bool:
 
 
 def provider_hosts() -> str:
-    """Every AI service that may see users' messages: the main one and the fallback."""
+    """Every AI service that may see users' messages: the main one and each backup."""
     hosts = []
-    for provider in (settings.llm, settings.llm_fallback):
-        if provider.configured:
-            host = re.sub(r"^https?://([^/]+).*$", r"\1", provider.base_url)
-            if host and host not in hosts:
-                hosts.append(host)
-    return " and ".join(hosts) if hosts else "your configured AI service"
+    for provider in settings.llm_chain:
+        host = re.sub(r"^https?://([^/]+).*$", r"\1", provider.base_url)
+        if host and host not in hosts:
+            hosts.append(host)
+    if not hosts:
+        return "your configured AI service"
+    return hosts[0] if len(hosts) == 1 else ", ".join(hosts[:-1]) + " and " + hosts[-1]
 
 
 TIME_RE = re.compile(r"^(\d{1,2})(?::|\.)?(\d{2})?\s*(am|pm)?$", re.I)

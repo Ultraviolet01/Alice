@@ -55,6 +55,23 @@ class Settings:
         api_key=_env("LLM_FALLBACK_API_KEY"),
         model=_env("LLM_FALLBACK_MODEL"),
     ))
+    # More backups, tried in this order after the fallback: Z.ai, then NVIDIA.
+    # Each one is used only when its API key is set.
+    llm_zai: LLMProvider = field(default_factory=lambda: LLMProvider(
+        base_url=_env("ZAI_BASE_URL", "https://api.z.ai/api/paas/v4"),
+        api_key=_env("ZAI_API_KEY"),
+        model=_env("ZAI_MODEL", "glm-4.7-flash"),
+    ))
+    llm_nvidia: LLMProvider = field(default_factory=lambda: LLMProvider(
+        base_url=_env("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+        api_key=_env("NVIDIA_API_KEY"),
+        model=_env("NVIDIA_MODEL", "meta/llama-3.3-70b-instruct"),
+    ))
+
+    @property
+    def llm_chain(self) -> list[LLMProvider]:
+        """The AI services Alice uses, in order: main, fallback, Z.ai, NVIDIA (configured ones only)."""
+        return [p for p in (self.llm, self.llm_fallback, self.llm_zai, self.llm_nvidia) if p.configured]
 
     # Job sources: comma-separated subset of
     # remotive,arbeitnow,jooble,himalayas,remoteok,weworkremotely

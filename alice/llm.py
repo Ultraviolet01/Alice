@@ -21,7 +21,7 @@ class LLMError(RuntimeError):
 class LLM:
     def __init__(self, providers: list[LLMProvider] | None = None, timeout: float = 60):
         if providers is None:
-            providers = [p for p in (settings.llm, settings.llm_fallback) if p.configured]
+            providers = settings.llm_chain
         self.providers = providers
         self._client = httpx.AsyncClient(timeout=timeout)
 
@@ -40,27 +40,33 @@ class LLM:
         if not self.providers:
             raise LLMError("No LLM configured. Set LLM_API_KEY in .env")
         last_err: Exception | None = None
-        for provider in self.providers:
+        for i, provider in enumerate(self.providers):
+            has_next = i < len(self.providers) - 1
+            use_json = json_mode
             for attempt in range(3):
                 try:
-                    return await self._call(provider, messages, temperature, max_tokens, json_mode)
+                    return await self._call(provider, messages, temperature, max_tokens, use_json)
                 except httpx.HTTPStatusError as e:
                     last_err = e
                     status = e.response.status_code
-                    if status == 429 or status >= 500:
-                        # Rate limited or server hiccup: back off, then retry / fall back.
+                    if status == 429 and has_next:
+                        break  # out of quota or rate limited: go straight to the next service
+                    if status == 429 or (status >= 500 and attempt == 0):
+                        # Rate limited or a server hiccup: back off, then retry.
                         await asyncio.sleep(2 * (attempt + 1))
                         continue
-                    if status == 400 and json_mode:
+                    if status == 400 and use_json:
                         # Some models reject response_format; retry once without it.
-                        json_mode = False
+                        use_json = False
                         continue
-                    break
+                    break  # bad key, unknown model, etc.: try the next service
                 except (httpx.TransportError, KeyError, IndexError) as e:
                     last_err = e
+                    if has_next:
+                        break
                     await asyncio.sleep(1)
-            log.warning("LLM provider %s failed: %s", provider.base_url, last_err)
-        raise LLMError(f"All LLM providers failed: {last_err}")
+            log.warning("LLM provider %s failed: %s", provider.base_url, _short(last_err))
+        raise LLMError(f"All LLM providers failed: {_short(last_err)}")
 
     async def _call(self, p: LLMProvider, messages, temperature, max_tokens, json_mode) -> str:
         body: dict[str, Any] = {
@@ -104,3 +110,10 @@ def parse_json(text: str) -> dict[str, Any]:
         except json.JSONDecodeError:
             return {}
     return data if isinstance(data, dict) else {}
+
+
+def _short(err: Exception | None) -> str:
+    """An error for the log, without the request URL or any key."""
+    if isinstance(err, httpx.HTTPStatusError):
+        return f"HTTP {err.response.status_code}"
+    return type(err).__name__ if err else "unknown error"

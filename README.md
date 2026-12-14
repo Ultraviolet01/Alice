@@ -26,7 +26,7 @@ Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free ti
 ## How it works
 
 ```
-Telegram (polling) ─┐                ┌─ LLM (Groq free tier, any OpenAI-compatible API, with fallback)
+Telegram (polling) ─┐                ┌─ LLM (Groq free tier, any OpenAI-compatible API, with backups)
                     ├─> alice/core.py┼─ Job feeds: Remotive, Arbeitnow, Himalayas, Remote OK,
                     │   (the agent)  │  We Work Remotely, Jooble (Nigeria)
 WhatsApp (webhook) ─┘                ├─ CV reader: PDF and Word
@@ -97,9 +97,15 @@ Then fill in `.env`:
    in `LLM_API_KEY`. The default model is `llama-3.3-70b-versatile`.
 2. **Telegram bot token (required for Telegram).** Message @BotFather, use `/newbot` (or `/token` for
    your existing bot), and put the token in `TELEGRAM_BOT_TOKEN`.
-3. **Fallback LLM (optional, recommended for the demo).** A free Gemini key from
-   [aistudio.google.com](https://aistudio.google.com) in `LLM_FALLBACK_API_KEY`, with a current free
-   model name in `LLM_FALLBACK_MODEL`.
+3. **Backup AI services (optional, recommended for the demo).** When one service fails or runs out
+   of free quota, Alice moves straight to the next, in this order: Groq, then the fallback, then
+   Z.ai, then NVIDIA. Set only the ones you want:
+   - **Fallback (Gemini):** a free key from [aistudio.google.com](https://aistudio.google.com) in
+     `LLM_FALLBACK_API_KEY`, with a current model name in `LLM_FALLBACK_MODEL`.
+   - **Z.ai:** a key from [z.ai](https://z.ai) in `ZAI_API_KEY`. The default model is the free
+     `glm-4.7-flash`; set `ZAI_MODEL` to use another, such as the paid `glm-5.3-flash`.
+   - **NVIDIA:** a key from [build.nvidia.com](https://build.nvidia.com) in `NVIDIA_API_KEY`. The
+     default model is `meta/llama-3.3-70b-instruct`; set `NVIDIA_MODEL` to use another.
 4. **Jooble key (optional, for Nigerian listings).** Request a free key at ng.jooble.org/api/about and
    put it in `JOOBLE_API_KEY`. Each Jooble country site has its own key. Without it, Alice uses
    Remotive, Arbeitnow, Himalayas, Remote OK and We Work Remotely, which are mostly remote jobs.
@@ -143,7 +149,8 @@ database on a Railway volume at `/data` so memory survives redeploys. Railway bi
    - `ALICE_DB_PATH` = `/data/alice.db`
    - `DEFAULT_TIMEZONE` = `Africa/Lagos`
 
-   Add `JOOBLE_API_KEY` and `LLM_FALLBACK_API_KEY` the same way if you have them. Anything else
+   Add `JOOBLE_API_KEY` and the backup keys (`LLM_FALLBACK_API_KEY` with `LLM_FALLBACK_MODEL`,
+   `ZAI_API_KEY`, `NVIDIA_API_KEY`) the same way if you have them. Anything else
    from `.env.example` can go there too.
 4. Saving variables redeploys the service. In **Deployments > View logs** you should see
    "Telegram bot is running". Message your bot on Telegram.
@@ -166,7 +173,7 @@ Railway sets `PORT` for you.
   listing to read them. Nothing is sent to the startup; the user sends the email themselves.
 - **CVs.** Alice reads a CV once to build the profile. The file and its full text are not stored.
 - **AI providers.** Messages, profile and CV text are sent to the configured LLM provider to write
-  replies, and to the fallback provider when the main one is busy. The `privacy` command names
+  replies, and to each backup service when the ones before it fail or run out of quota. The `privacy` command names
   every provider that is set up, and the first message points to it.
 - **Retention.** Chat messages are deleted after `MESSAGE_RETENTION_DAYS` (30 by default).
   `reset confirm` deletes the user's profile, settings, messages and job history immediately.
@@ -182,7 +189,7 @@ Railway sets `PORT` for you.
 python -m unittest discover -s tests -v
 ```
 
-71 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+75 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
 Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
 ranking and type filtering, proposals, cold emails (website research, the writing rules, portfolio links, refused private addresses), the agent's actions and memory, practice sessions, daily
 scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), check-ins (timing, answers, one message a day), reset and retention,

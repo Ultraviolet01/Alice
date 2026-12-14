@@ -152,12 +152,13 @@ the live channel.
 
 - **Working:** Alice runs on Railway with a public `/webhook`. Meta's verification call and a signed
   test message from the Meta dashboard both reached Alice and were accepted (HTTP 200).
-- **Blocked:** Meta locked the WhatsApp Business account (error 131031, "Business Account
-  locked"), so no message can be sent or received through it, including Meta's own "Hello World"
-  test. This comes from Meta, not from Alice's code.
-- **Needed to unlock it:** Meta business verification. It needs a website on a domain the business
-  owns (Meta rejects free `*.vercel.app` addresses) and a document that matches the business name and
-  address. Until then, WhatsApp stays off for users.
+- **Blocked:** Meta disabled the WhatsApp test account ("does not comply with WhatsApp Business's
+  Commerce Policy", error 131031 "Business Account locked"), so no message can be sent or received
+  through it, including Meta's own "Hello World" test. Alice had sent no messages. A review has to be
+  requested from Meta's Business support home. This comes from Meta, not from Alice's code.
+- **Needed to open it to the public later:** Meta business verification. It needs a website on a
+  domain the business owns (Meta rejects free `*.vercel.app` addresses) and a document that matches
+  the business name and address.
 - **Once it is unlocked:** nothing in the code changes. Create a permanent System User token for
   `WHATSAPP_TOKEN` (the temporary one expires in 24 hours), register a real phone number, set
   `WHATSAPP_PHONE_NUMBER_ID` to it, and message that number.

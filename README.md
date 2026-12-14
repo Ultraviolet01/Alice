@@ -118,7 +118,7 @@ Then fill in `.env`:
    **Startup job pages:** `STARTUP_BOARDS` lists the startups whose own job pages Alice reads, as
    `ats:board=Company`, comma-separated. `ats` is `greenhouse`, `lever` or `ashby`, and `board` is
    the name in the company's job page address (job-boards.greenhouse.io/**gitlab**,
-   jobs.lever.co/**mistral**, jobs.ashbyhq.com/**supabase**). A starting list is built in; a name
+   jobs.lever.co/**palantir**, jobs.ashbyhq.com/**supabase**). A starting list is built in; a name
    that's wrong only logs a warning. At start-up the logs show "Job source check" with how many jobs
    each source returned, so you can see which ones answered.
 5. **WhatsApp (optional).** See below.

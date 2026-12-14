@@ -30,7 +30,7 @@ DEFAULT_JOB_SOURCES = "remotive,arbeitnow,jooble,himalayas,remoteok,weworkremote
 # A starting list of startups that hire remotely. Change it with STARTUP_BOARDS; a wrong name only logs a warning.
 DEFAULT_STARTUP_BOARDS = (
     "greenhouse:gitlab=GitLab,greenhouse:vercel=Vercel,greenhouse:figma=Figma,"
-    "lever:mistral=Mistral AI,"
+    "lever:palantir=Palantir,"
     "ashby:supabase=Supabase,ashby:linear=Linear,ashby:ramp=Ramp,ashby:posthog=PostHog"
 )
 
@@ -104,7 +104,7 @@ class Settings:
     ])
     # Startup job pages to read for the "startups" source: ats:board=Company Name, comma-separated.
     # ats is greenhouse, lever or ashby; board is the name in the company's job page address,
-    # e.g. job-boards.greenhouse.io/gitlab, jobs.lever.co/mistral, jobs.ashbyhq.com/supabase.
+    # e.g. job-boards.greenhouse.io/gitlab, jobs.lever.co/palantir, jobs.ashbyhq.com/supabase.
     startup_boards: list[tuple[str, str, str]] = field(default_factory=lambda: parse_startup_boards(
         _env("STARTUP_BOARDS") or DEFAULT_STARTUP_BOARDS))
     jooble_api_key: str = field(default_factory=lambda: _env("JOOBLE_API_KEY"))

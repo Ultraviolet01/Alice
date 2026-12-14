@@ -263,7 +263,7 @@ h2.display.big { font-size: clamp(44px, 5.8vw, 84px); }
 .stage-label { font-size: 13px; letter-spacing: .02em; text-transform: uppercase; color: var(--muted); font-weight: 400; }
 .stage.current .stage-label { color: #4fae45; }
 .stage h3 { font-family: var(--serif); font-weight: 400; font-size: 28px; text-align: center; }
-.stage-card { width: 100%; padding: 22px; display: flex; flex-direction: column; gap: 18px; margin-top: 6px; }
+.stage-card { width: 100%; flex: 1; padding: 22px; display: flex; flex-direction: column; gap: 18px; margin-top: 6px; }
 .stage.current .stage-card { border: 1.5px solid var(--line-green); box-shadow: 0 24px 60px -28px rgba(92,191,77,.7); }
 
 /* Trust */

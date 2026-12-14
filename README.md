@@ -16,6 +16,7 @@ Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free ti
 | Tailored profile | `profile` shows a headline, About section, key skills, highlights, roles to target and next steps. `profile redo` rewrites it. |
 | Opportunity search | `find` or `find data analyst internship`. Real listings from job APIs, ranked for the user, each with why it fits and the apply link. |
 | Custom proposals | `proposal 2` writes one for job 2 from the last search. `proposal` then paste any job or gig description. |
+| Cold emails to startups | `email 2` writes one to the startup behind job 2, `email acme.com` to any startup. Alice reads the startup's own website first, and puts the user's portfolio link in (`portfolio github.com/you`, or `no portfolio`). |
 | Daily updates | `daily 08:00` (or `daily 7:30pm`), `daily off`, `timezone Africa/Lagos`. Only new jobs are sent; nothing repeats. |
 | Check-ins | The day after Alice sends jobs, it asks whether the user applied (`applied 1 3` or `none`). A few hours after a proposal or practice session, it asks how it went. `applied` lists what they've applied to. |
 | Conversation practice | `practice interview`, `practice client`, `practice salary`, `practice networking`. One coaching tip per turn, then a score and feedback on `end`. |
@@ -52,6 +53,23 @@ WhatsApp (webhook) ─┘                ├─ CV reader: PDF and Word
   daily updates get the question inside the update instead of a second message. On WhatsApp, where
   Alice can't message first after 24 hours, it asks when the user next writes. Answers are recorded
   as applications; an unanswered follow-up is dropped after 3 days. These messages need no LLM call.
+- **Cold emails.** Before writing, Alice reads the startup's own website: the home page and up to
+  two of its own about, team, product or careers pages, plus the job listing when the email is
+  about a listed job. It asks for the website if it doesn't have one (`skip` writes from the
+  listing only), and tells the user which pages it read. The model may only use facts from those
+  pages and the user's profile. This is free (no search API), so it can't read news, funding,
+  LinkedIn or reviews, or pages that need JavaScript. If it can't open the site and there's no job
+  listing, it doesn't write the email rather than make things up. Addresses typed by users are
+  only opened over http(s) on public hosts (private, local and reserved networks are refused, after
+  every redirect too), with size and time limits.
+- **Writing rules, checked in code.** Every email and proposal follows these rules, which are in the
+  prompt and then enforced on the text: Nigeria is never mentioned (Alice asks the model to rewrite
+  once, then removes any sentence that still names it), no em or en dashes, no links or email
+  addresses the model made up (only the user's portfolio, the real job link, and addresses on pages
+  Alice read), and the portfolio link is always in a cold email when the user has one. The
+  portfolio comes only from the user: a GitHub, Behance, Dribbble or similar link in their CV or
+  introduction, a link they send, or `portfolio <link>`. With none, Alice asks; `no portfolio` makes
+  the email say the CV is attached.
 - **Free-tier friendly.** About 1 to 2 LLM calls per action. All six job sources are free.
   Remotive, Remote OK and We Work Remotely are cached for 6 hours, Himalayas for 12 hours (its data
   refreshes daily) and Arbeitnow and Jooble for 1 hour. Daily digests are sent a few seconds apart. If the main LLM is rate-limited,
@@ -118,6 +136,8 @@ Telegram has no such limit, so it is the main channel for daily updates.
 
 - **One-to-one only.** On Telegram, Alice only works in private chats, so nobody in a group can see
   someone else's profile or CV details.
+- **Startup websites.** For a cold email, Alice's server opens the startup's site and the job
+  listing to read them. Nothing is sent to the startup; the user sends the email themselves.
 - **CVs.** Alice reads a CV once to build the profile. The file and its full text are not stored.
 - **AI providers.** Messages, profile and CV text are sent to the configured LLM provider to write
   replies, and to the fallback provider when the main one is busy. The `privacy` command names
@@ -136,9 +156,9 @@ Telegram has no such limit, so it is the main channel for daily updates.
 python -m unittest discover -s tests -v
 ```
 
-57 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+66 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
 Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
-ranking and type filtering, proposals, the agent's actions and memory, practice sessions, daily
+ranking and type filtering, proposals, cold emails (website research, the writing rules, portfolio links, refused private addresses), the agent's actions and memory, practice sessions, daily
 scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), check-ins (timing, answers, one message a day), reset and retention,
 Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
 
@@ -180,9 +200,11 @@ The QR code is drawn in the browser by [qrcode-generator](https://github.com/kaz
 
 ```
 alice/
-  core.py           the agent: routing, onboarding, profile, proposals, practice, daily digest
+  core.py           the agent: routing, onboarding, profile, proposals, cold emails, practice, daily digest, check-ins
   prompts.py        all prompts
   opportunities.py  job APIs, keyword scoring, LLM ranking, formatting
+  research.py       reads a startup's own website before a cold email (safe fetching)
+  writing.py        writing rules checked in code: no Nigeria, no dashes, no made-up links, portfolio
   resume.py         PDF / Word CV text extraction
   llm.py            OpenAI-compatible client with retries and fallback
   scheduler.py      daily updates

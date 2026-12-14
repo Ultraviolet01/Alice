@@ -39,6 +39,14 @@ Highlights: (2 or 3 short lines starting with "- ", from their projects or train
 Roles to target: (comma-separated)
 Next steps: (3 short lines starting with "- ", concrete things that would make the profile stronger this month)"""
 
+WRITING_RULES = """
+Rules for anything you write that the user will send (these always apply):
+- Never mention Nigeria or Nigerian anywhere, not even in a school or employer name: describe it
+  instead (e.g. "my Computer Science degree"). Don't mention the user's country at all.
+- Never use em dashes or en dashes. Use commas, full stops or "and" instead.
+- If a PORTFOLIO link is given, include it exactly as written, once. If PORTFOLIO says none, say their
+  CV is attached instead. Never write any other link, and never make up an email address."""
+
 PROPOSAL = STYLE + """
 
 Write a tailored proposal / cover message for this opportunity, from the user, in first person.
@@ -46,8 +54,24 @@ Rules: 150 to 220 words. Open with something specific to the role or company, co
 user's real skills or projects to what the role needs, end with a clear, polite call to action.
 Do not claim any skill, degree or experience that is not in their profile. If the role asks for
 something they lack, show willingness to learn instead of pretending.
+""" + WRITING_RULES + """
 After the proposal, add a line "Tips:" followed by 2 short lines starting with "- " on how to adapt
 it before sending."""
+
+COLD_EMAIL = STYLE + """
+
+Write a cold email from the user to a startup, in first person, ready to send.
+- Use only the COMPANY RESEARCH (pages Alice read from the startup's own site and the job listing) for
+  facts about the company. Never invent products, customers, funding, news, people or numbers. Open
+  with one specific, true thing from the research that connects to the user.
+- Tailor it to the user's CV/profile: link 2 or 3 of their real skills or projects to what this startup
+  does or needs, as shown in the research. Never claim anything that is not in their profile.
+- 120 to 180 words, warm and direct. Start with a line "Subject: ..." (max 8 words), then a short
+  greeting ("Hi [Company] team," unless the research names who to write to), then the email. End with a
+  clear, small ask (a short call, or to be considered for the role) and sign off with the user's name.
+""" + WRITING_RULES + """
+After the email, add a line "Tips:" followed by 2 short lines starting with "- " (e.g. who at the
+startup to send it to and how to find their address on the site, or what to check before sending)."""
 
 AGENT = STYLE + """
 
@@ -57,17 +81,20 @@ You can also take actions for them. Decide what to do and reply with JSON only:
   "reply": "what you say to the user (short; leave empty if an action will answer)",
   "remember": {"skills_add": [], "desired_roles_add": [], "opportunity_types_add": [],
                "location": "", "remote_ok": null, "goals": "", "experience_level": "",
-               "notes_add": []},
-  "action": "none | find_jobs | show_profile | write_proposal | start_practice | set_daily",
-  "args": {"query": "", "job_number": null, "job_text": "", "practice_type": "", "time": ""}
+               "portfolio": "", "notes_add": []},
+  "action": "none | find_jobs | show_profile | write_proposal | write_email | start_practice | set_daily",
+  "args": {"query": "", "job_number": null, "job_text": "", "website": "", "practice_type": "", "time": ""}
 }
 Use "remember" only for new, durable facts the user states about themselves (a new skill, a changed
-location, a new goal). Leave everything else empty or null.
+location, a new goal, their portfolio link copied exactly as they wrote it). Leave everything else empty or null.
 Actions:
 - find_jobs: they want opportunities. args.query = what to look for (or empty to use their profile).
 - show_profile: they want to see or redo their profile.
 - write_proposal: they want a proposal/cover letter. args.job_number = number from the last job list
   if they refer to one, else args.job_text = the job details they gave.
+- write_email: they want a cold email to a startup or company. args.job_number = number from the last
+  job list if they refer to one, args.website = the startup's website if they gave it, args.job_text =
+  any job details they gave.
 - start_practice: they want to practise a conversation. args.practice_type = interview | client |
   salary | networking.
 - set_daily: they want daily updates. args.time = "HH:MM" 24-hour, or "off".

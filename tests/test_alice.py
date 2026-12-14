@@ -30,6 +30,8 @@ from alice.channels import DeliveryError  # noqa: E402
 from alice.opportunities import (Job, SOURCE_LINKS, filter_by_type, format_job, is_fresh,  # noqa: E402
                                  job_kinds, remote_wanted, wanted_types)
 from alice.scheduler import checkin_tick, tick  # noqa: E402
+from alice.research import Researcher  # noqa: E402
+from alice.writing import drop_banned_sentences, fix_dashes, pick_portfolio  # noqa: E402
 
 REMOTIVE = {"jobs": [
     {"id": 1, "url": "https://remotive.com/remote-jobs/design/junior-ui-designer-1", "title": "Junior UI Designer",
@@ -138,6 +140,11 @@ class FakeLLM(LLM):
     def __init__(self):
         super().__init__(providers=[])
         self.calls: list[str] = []
+        self.last_writing = ""
+        self.email_text = ("Subject: Your onboarding flow\nHi Acme team,\nI saw you help small shops take payments by "
+                           "QR. I redesigned a fintech app in Figma. You can see it at https://github.com/tolu.\nTolu"
+                           "\nTips:\n- Send it to the founder")
+        self.email_rewrite = self.email_text
 
     @property
     def available(self) -> bool:
@@ -168,7 +175,15 @@ class FakeLLM(LLM):
             return json.dumps({"picks": [{"n": 2, "why": "Uses Figma"}, {"n": 1, "why": "Entry level"}, {"n": 42, "why": "x"}]})
         if system == prompts.PROPOSAL:
             self.calls.append("proposal")
-            return "Dear team, I'd love to join.\nTips:\n- Add a portfolio link"
+            self.last_writing = messages[1]["content"]
+            return getattr(self, "proposal_text", "Dear team, I'd love to join.\nTips:\n- Add a portfolio link")
+        if system == prompts.COLD_EMAIL:
+            self.last_writing = messages[1]["content"]
+            if len(messages) > 2:
+                self.calls.append("email_rewrite")
+                return self.email_rewrite
+            self.calls.append("email")
+            return self.email_text
         if system.startswith(prompts.AGENT):
             self.calls.append("agent")
             if "save this" in user:
@@ -934,6 +949,170 @@ class HelpersTest(unittest.TestCase):
 
     def test_resume_prompt_rewrites_intro(self):
         self.assertIn("CV/resume", prompts.EXTRACT_RESUME)
+
+
+ACME_HOME = b"""<html><head><title>Acme | Payments for small shops</title>
+<meta name="description" content="Acme lets small shops take card and QR payments in minutes.">
+<script>var tracking = "ignore me";</script></head>
+<body><nav><a href="/pricing">Pricing</a></nav>
+<h1>Get paid by QR, card or transfer</h1>
+<p>Over 2,000 shops in three cities use Acme to take payments without a terminal.</p>
+<a href="/about">About us</a> <a href="/careers">Careers</a> <a href="https://elsewhere.io/about">Partner</a>
+<a href="/blog/post-1">Blog</a></body></html>"""
+ACME_ABOUT = b"<html><head><title>About Acme</title></head><body><p>We started Acme in 2024 to help market traders get paid.</p></body></html>"
+ACME_CAREERS = b"<html><head><title>Careers</title></head><body><p>We are hiring designers who love simple, fast mobile flows.</p></body></html>"
+LISTING = b"<html><head><title>Junior UI Designer at Brightlabs</title></head><body><p>Brightlabs builds learning apps for teens across Africa.</p></body></html>"
+
+PUBLIC_IP = "93.184.216.34"
+HOSTS = {"acme.io": PUBLIC_IP, "www.acme.io": PUBLIC_IP, "remotive.com": PUBLIC_IP,
+         "brightlabs.example": PUBLIC_IP, "intranet.io": "10.0.0.7", "jump.io": PUBLIC_IP,
+         "elsewhere.io": PUBLIC_IP}
+
+
+def fake_resolve(host):
+    if host in HOSTS:
+        return [HOSTS[host]]
+    if host[0].isdigit():
+        return [host]
+    raise OSError("no such host")
+
+
+def site_transport(calls):
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        host, path = request.url.host, request.url.path
+        html = {"content-type": "text/html; charset=utf-8"}
+        if host in ("acme.io", "www.acme.io"):
+            pages = {"/": ACME_HOME, "/about": ACME_ABOUT, "/careers": ACME_CAREERS}
+            if path in pages:
+                return httpx.Response(200, content=pages[path], headers=html)
+            return httpx.Response(404)
+        if host == "remotive.com":
+            return httpx.Response(200, content=LISTING, headers=html)
+        if host == "jump.io":
+            return httpx.Response(302, headers={"location": "http://127.0.0.1/admin"})
+        return httpx.Response(500)
+    return httpx.MockTransport(handler)
+
+
+class EmailTest(AliceBase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.site_calls: list[str] = []
+        self.researcher = Researcher(httpx.AsyncClient(transport=site_transport(self.site_calls)), resolve=fake_resolve)
+        self.alice = Alice(self.db, self.llm, self.jobs, self.researcher)
+
+    async def asyncTearDown(self):
+        await self.researcher.aclose()
+        await super().asyncTearDown()
+
+    def user(self):
+        return self.db.get_user("telegram:1")
+
+    async def test_email_reads_the_site_then_asks_for_portfolio_then_writes(self):
+        await self.onboard()
+        ask = (await self.say("email acme.io"))[0]
+        self.assertIn("Which link should I include", ask)
+        self.assertEqual(self.site_calls, [])                    # nothing is fetched until it's time to write
+        replies = await self.say("my portfolio is github.com/tolu")
+        self.assertEqual(self.user()["profile"]["portfolio"], "https://github.com/tolu")
+        self.assertIn("Your cold email to acme.io", replies[0])
+        self.assertIn("https://github.com/tolu", replies[0])
+        self.assertIn("I read: acme.io, acme.io/about, acme.io/careers", replies[1])
+        # Research went to the model: the site's description and pages, never scripts or other sites
+        self.assertIn("take card and QR payments", self.llm.last_writing)
+        self.assertIn("market traders", self.llm.last_writing)
+        self.assertNotIn("ignore me", self.llm.last_writing)
+        self.assertFalse(any("elsewhere.io" in c or "pricing" in c for c in self.site_calls))
+        self.assertIn("PORTFOLIO: https://github.com/tolu", self.llm.last_writing)
+        self.assertEqual(self.user()["state"], "ready")
+        # Next time it doesn't ask again
+        again = await self.say("email acme.io")
+        self.assertIn("Your cold email", again[0])
+
+    async def test_email_for_a_listed_job_asks_for_the_site_and_can_skip(self):
+        await self.onboard()
+        await self.say("find")
+        job = self.user()["last_results"][0]
+        await self.say("portfolio tolu.design")
+        ask = (await self.say("email 1"))[0]
+        self.assertIn(f"Before I write to {job['company']}", ask)
+        replies = await self.say("skip")
+        self.assertIn(f"Your cold email to {job['company']}", replies[0])
+        self.assertIn("didn't have their website", replies[1])
+        self.assertIn(f"Job link: {job['url']}", replies[1])
+        self.assertIn(job["title"], self.llm.last_writing)
+        # It's followed up like a proposal, worded as an email
+        action = self.user()["followups"]["action"]
+        self.assertEqual((action["what"], action["label"]), ("email to", job["company"]))
+
+    async def test_rules_enforced_in_code(self):
+        await self.onboard()
+        await self.say("portfolio https://tolu.design")
+        self.llm.email_text = ("Subject: A Nigerian designer for Acme\nHi Acme team \u2014 I love what you build.\n"
+                               "I'm a designer from Nigeria. I redesigned a fintech app \u2013 fast. "
+                               "See www.madeupsite.com or write to founder@acme.io.\nTolu\nTips:\n- Be brief")
+        self.llm.email_rewrite = ("Subject: Designer for Acme\nHi Acme team \u2014 I love what you build.\n"
+                                  "I grew up in Nigeria. I redesigned a fintech app. See www.madeupsite.com.\nTolu")
+        reply = (await self.say("email acme.io"))[0]
+        self.assertEqual(self.llm.calls[-2:], ["email", "email_rewrite"])  # asked once to rewrite without it
+        self.assertNotRegex(reply.lower(), r"nigeria")
+        self.assertNotIn("\u2014", reply)
+        self.assertNotIn("\u2013", reply)
+        self.assertNotIn("madeupsite", reply)
+        self.assertIn("I redesigned a fintech app.", reply)
+        self.assertIn("https://tolu.design", reply)              # added because the model left it out
+
+    async def test_no_portfolio_and_proposal_rules(self):
+        await self.onboard()
+        await self.say("find")
+        await self.say("no portfolio")
+        self.assertTrue(self.user()["profile"]["portfolio_declined"])
+        self.llm.proposal_text = "I'm a Nigerian designer \u2014 hire me. See https://fake.example/me\nTips:\n- x"
+        reply = (await self.say("proposal 1"))[0]
+        self.assertNotIn("\u2014", reply)
+        self.assertNotIn("fake.example", reply)
+        self.assertIn("PORTFOLIO: none", self.llm.last_writing)
+        self.assertIn("Apply here: https://", reply)               # the real job link stays
+
+    async def test_cannot_read_site_and_no_job_means_no_email(self):
+        await self.onboard()
+        await self.say("portfolio github.com/tolu")
+        reply = (await self.say("email nosuchstartup.io"))[0]
+        self.assertIn("couldn't open nosuchstartup.io", reply)
+        self.assertIn("won't make it up", reply)
+        self.assertNotIn("email", self.llm.calls)
+
+    async def test_private_addresses_and_redirects_are_not_opened(self):
+        self.assertIsNone(await self.researcher.fetch("http://intranet.io/"))
+        self.assertIsNone(await self.researcher.fetch("http://127.0.0.1/"))
+        self.assertIsNone(await self.researcher.fetch("http://169.254.169.254/latest/meta-data"))
+        self.assertIsNone(await self.researcher.fetch("https://user:pw@acme.io/"))
+        self.assertIsNone(await self.researcher.fetch("file:///etc/passwd"))
+        self.assertIsNone(await self.researcher.fetch("https://jump.io/"))   # redirects to 127.0.0.1
+        self.assertEqual([c for c in self.site_calls if "127.0.0.1" in c or "intranet" in c], [])
+
+    async def test_portfolio_comes_from_the_cv_but_not_from_the_model(self):
+        await self.say("start")
+        pdf = make_pdf("Ada Obi. B.Sc. Computer Science, University of Ilorin. linkedin.com/in/ada. Skills: Python, SQL, Excel. "
+                       "Data analysis project on student results. GitHub: github.com/adaobi")
+        await self.alice.handle_document("telegram", "1", "cv.pdf", pdf, "application/pdf")
+        self.assertEqual(self.user()["profile"]["portfolio"], "https://github.com/adaobi")
+
+    async def test_cancel_while_waiting(self):
+        await self.onboard()
+        await self.say("email acme.io")
+        reply = (await self.say("cancel"))[0]
+        self.assertIn("left that email", reply)
+        self.assertEqual(self.user()["state"], "ready")
+        self.assertEqual(self.user()["pending"], {})
+
+    def test_text_rules(self):
+        self.assertEqual(fix_dashes("Hi team \u2014 thanks. 2019\u20132021. A - B"), "Hi team, thanks. 2019-2021. A, B")
+        self.assertEqual(fix_dashes("Tips:\n- keep this"), "Tips:\n- keep this")
+        self.assertEqual(drop_banned_sentences("Hi. I'm from Nigeria. Bye."), "Hi. Bye.")
+        self.assertIsNone(pick_portfolio("Worked at paystack.com. ada@gmail.com"))
+        self.assertEqual(pick_portfolio("Portfolio: adaobi.dev"), "https://adaobi.dev")
 
 
 if __name__ == "__main__":

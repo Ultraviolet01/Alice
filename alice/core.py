@@ -14,6 +14,9 @@ from .db import DB
 from .llm import LLM, LLMError
 from .resume import ResumeError, extract_text
 from .opportunities import Job, JobSearch, format_job, profile_brief, rank_jobs, remote_wanted
+from .research import Researcher, find_urls, short_url
+from .writing import (drop_banned_sentences, ensure_portfolio, fix_dashes, mentions_banned, pick_portfolio,
+                      strip_unknown_links)
 
 log = logging.getLogger(__name__)
 
@@ -83,13 +86,15 @@ MENU = (
     "practice interview: practise an interview (also: client, salary, networking). \"end\" to finish\n"
     "update I also know React: tell me something new about you\n"
     "Send your CV (PDF or Word) any time and I'll update your profile from it\n"
+    "email 2: a cold email to the startup behind job 2 (I read their website first), or \"email acme.com\"\n"
+    "portfolio <link>: the link to your work that I put in your emails\n"
     "applied 2: tell me you applied to job 2 (\"applied\" on its own lists what you've applied to)\n"
     "privacy: what I keep about you and who processes it\n"
     "reset (or \"forget me\"): delete everything I know about you"
 )
 
 PROFILE_KEYS = {"name", "background", "skills", "experience_level", "experience", "desired_roles",
-                "opportunity_types", "location", "remote_ok", "goals", "search_keywords", "notes"}
+                "opportunity_types", "location", "remote_ok", "goals", "search_keywords", "notes", "portfolio"}
 LIST_KEYS = {"skills", "desired_roles", "opportunity_types", "search_keywords", "notes"}
 
 PRIVACY = (
@@ -101,6 +106,8 @@ PRIVACY = (
     "- To write replies, your messages, profile and CV text are sent to an AI provider ({provider}; "
     "a backup service is only used if the main one is busy). "
     "Don't send ID numbers, bank details or passwords.\n"
+    "- When I write a cold email, I open the startup's website (and the job listing) from my server to read "
+    "about them. I never send anything to them: the email is yours to send.\n"
     "- Chat messages are deleted automatically after {days} days.\n"
     "- Send \"reset\" or \"forget me\" any time to delete everything I know about you."
 )
@@ -166,10 +173,17 @@ def merge_profile(profile: dict[str, Any], updates: dict[str, Any]) -> dict[str,
 
 
 class Alice:
-    def __init__(self, db: DB, llm: LLM, jobs: JobSearch):
+    def __init__(self, db: DB, llm: LLM, jobs: JobSearch, research: Researcher | None = None):
         self.db = db
         self.llm = llm
         self.jobs = jobs
+        self._research = research
+
+    @property
+    def research(self) -> Researcher:
+        if self._research is None:
+            self._research = Researcher()
+        return self._research
 
     # ------------------------------------------------------------------ entry
     async def handle(self, channel: str, chat_id: str, text: str, now: float | None = None) -> list[str]:
@@ -242,6 +256,9 @@ class Alice:
             base["name"] = raw["name"]
         profile = merge_profile(base, structured)
         profile.pop("_raw", None)  # keep only the structured profile, never the CV text or file
+        found = pick_portfolio(text)  # only a link that is really in their CV, never one the model wrote
+        if found and not profile.get("portfolio"):
+            profile["portfolio"] = found
         self.db.update_user(user["user_key"], profile=profile, state="ready")
         user = self.db.get_user(user["user_key"])
         generated = await self._generate_profile(user)
@@ -285,6 +302,11 @@ class Alice:
             if cmd in ("end", "stop", "done", "quit", "exit"):
                 return await self._end_practice(user)
             return await self._practice_turn(user, text)
+        if user["state"] == "awaiting_email":
+            if cmd in ("menu", "help", "cancel", "stop"):
+                self.db.update_user(key, state="ready", pending={})
+                return ["Okay, I've left that email. " + MENU]
+            return await self._email_answer(user, text)
         if user["state"] == "awaiting_job":
             self.db.update_user(key, state="ready")
             if cmd not in ("menu", "help", "cancel"):
@@ -302,6 +324,12 @@ class Alice:
             return [await self._find(user, arg)]
         if cmd in ("proposal", "cover", "apply"):
             return await self._proposal_command(user, arg)
+        if cmd in ("email", "cold", "coldemail", "mail"):
+            return await self._email_command(user, re.sub(r"^e-?mail\b\s*", "", arg, flags=re.I) if cmd == "cold" else arg)
+        if cmd == "portfolio":
+            return [self._portfolio_command(user, arg)]
+        if cmd == "no" and arg.lower() == "portfolio":
+            return [self._portfolio_command(user, "none")]
         if cmd in ("applied", "applications"):
             return [self._applied_command(user, arg)]
         if cmd == "daily":
@@ -363,8 +391,12 @@ class Alice:
             ], temperature=0.1, max_tokens=600)
         except LLMError:
             return fallback
-        data = {k: v for k, v in data.items() if k in PROFILE_KEYS}
-        return merge_profile(fallback, data) if not data.get("skills") else merge_profile({}, data)
+        data = {k: v for k, v in data.items() if k in PROFILE_KEYS and k != "portfolio"}
+        out = merge_profile(fallback, data) if not data.get("skills") else merge_profile({}, data)
+        found = pick_portfolio(intro)
+        if found:
+            out["portfolio"] = found
+        return out
 
     async def _generate_profile(self, user: dict[str, Any]) -> str:
         brief = profile_brief(user["profile"])
@@ -446,12 +478,162 @@ class Alice:
         else:
             header, footer = "Here's your proposal:\n\n", ""
             label, about = "the job you sent me", None
-        text = await self.llm.chat([
-            {"role": "system", "content": prompts.PROPOSAL},
-            {"role": "user", "content": f"USER PROFILE:\n{profile_brief(user['profile'])}\n\nOPPORTUNITY:\n{job_text}"},
-        ], temperature=0.6, max_tokens=800)
+        portfolio = user["profile"].get("portfolio") or None
+        text = await self._write(prompts.PROPOSAL, (
+            f"USER PROFILE:\n{profile_brief(user['profile'])}\n\n{self._portfolio_line(user, email=False)}\n\n"
+            f"OPPORTUNITY:\n{job_text}"), portfolio=portfolio, allowed=[about["url"] if about else ""])
         self._followup_action(user, {"kind": "proposal", "label": label, "job": about})
         return [header + text + footer]
+
+    # ------------------------------------------------- writing rules (emails and proposals)
+    def _portfolio_line(self, user: dict[str, Any], email: bool) -> str:
+        profile = user["profile"]
+        if profile.get("portfolio"):
+            return f"PORTFOLIO: {profile['portfolio']}"
+        if profile.get("portfolio_declined") or email:
+            return "PORTFOLIO: none (say my CV is attached)"
+        return "PORTFOLIO: not known (don't mention a portfolio or any link)"
+
+    async def _write(self, system: str, content: str, *, portfolio: str | None, allowed: list[str],
+                     known_text: str = "") -> str:
+        """Write, then enforce the user's rules in code: no Nigeria, no dashes, no made-up links,
+        portfolio included."""
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
+        text = await self.llm.chat(messages, temperature=0.6, max_tokens=800)
+        if mentions_banned(text):
+            text = await self.llm.chat(messages + [
+                {"role": "assistant", "content": text},
+                {"role": "user", "content": "Rewrite it without mentioning Nigeria or Nigerian anywhere "
+                                            "(describe a school or employer instead of naming it). Keep the rest."},
+            ], temperature=0.4, max_tokens=800)
+        if mentions_banned(text):
+            text = drop_banned_sentences(text)
+        text = fix_dashes(text)
+        text = strip_unknown_links(text, [portfolio or "", *allowed], known_text)
+        return ensure_portfolio(text, portfolio).strip()
+
+    def _portfolio_command(self, user: dict[str, Any], arg: str) -> str:
+        profile = dict(user["profile"])
+        if arg.lower() in ("none", "no", "remove", "delete", "off"):
+            profile.pop("portfolio", None)
+            profile["portfolio_declined"] = True
+            self.db.update_user(user["user_key"], profile=profile)
+            return "Okay, no portfolio link. In emails I'll say your CV is attached instead."
+        urls = find_urls(arg)
+        if urls:
+            profile["portfolio"] = urls[0]
+            profile.pop("portfolio_declined", None)
+            self.db.update_user(user["user_key"], profile=profile)
+            return f"Saved. I'll put {urls[0]} in your emails and proposals."
+        if profile.get("portfolio"):
+            return f"Your portfolio link is {profile['portfolio']}. Send \"portfolio\" with a new link to change it."
+        return "Send \"portfolio\" with your link, e.g. \"portfolio github.com/yourname\" or a Behance or personal site."
+
+    # ------------------------------------------------------------ cold emails
+    async def _email_command(self, user: dict[str, Any], arg: str) -> list[str]:
+        arg = arg.strip()
+        m = re.match(r"(\d+)\b\s*(.*)", arg, re.S)
+        job, rest = None, arg
+        if m:
+            results = user["last_results"]
+            n = int(m.group(1))
+            if not 1 <= n <= len(results):
+                return [f"I don't have a job {n} from your last search. Send \"find\" first, or \"email\" with "
+                        "the startup's website, e.g. \"email acme.com\"."]
+            job, rest = results[n - 1], m.group(2)
+        urls = [u for u in find_urls(rest)]
+        site = urls[0] if urls else None
+        job_text = rest if len(rest) > 40 else ""
+        if not (job or site or job_text):
+            return ["Which startup should I write to? Send \"email 2\" for job 2 from your last list, or \"email\" "
+                    "with their website, e.g. \"email acme.com\". I'll read their site before I write."]
+        pending = {"kind": "email", "job": job, "job_text": job_text, "site": site}
+        return await self._email_next(user, pending)
+
+    async def _email_next(self, user: dict[str, Any], pending: dict[str, Any]) -> list[str]:
+        key = user["user_key"]
+        if not pending.get("site") and not pending.get("site_skipped"):
+            company = (pending.get("job") or {}).get("company") or "the startup"
+            self.db.update_user(key, state="awaiting_email", pending={**pending, "need": "site"})
+            return [f"Before I write to {company}, I want to read about them. What's their website? "
+                    "Send the link (like acme.com), or send \"skip\" and I'll work from the job listing only."]
+        profile = user["profile"]
+        if not profile.get("portfolio") and not profile.get("portfolio_declined"):
+            self.db.update_user(key, state="awaiting_email", pending={**pending, "need": "portfolio"})
+            return ["Which link should I include so they can see your work (portfolio, GitHub, Behance, Dribbble or "
+                    "your own site)? Send it, or send \"no portfolio\" and I'll say your CV is attached instead."]
+        self.db.update_user(key, state="ready", pending={})
+        return await self._write_email(self.db.get_user(key), pending)
+
+    async def _email_answer(self, user: dict[str, Any], text: str) -> list[str]:
+        pending = dict(user.get("pending") or {})
+        need = pending.get("need")
+        low = text.lower().strip(" .!")
+        skip = low in ("skip", "no", "none", "nope", "no website", "i don't know", "i dont know", "dont know",
+                       "don't know", "not sure", "no portfolio", "no link")
+        urls = find_urls(text)
+        if need == "site":
+            if urls:
+                pending["site"] = urls[0]
+            elif skip:
+                pending["site_skipped"] = True
+            else:
+                return ["Send their website (like acme.com), or \"skip\" to write from the job listing only. "
+                        "(\"cancel\" stops.)"]
+        elif need == "portfolio":
+            profile = dict(user["profile"])
+            if urls:
+                profile["portfolio"] = urls[0]
+                profile.pop("portfolio_declined", None)
+            elif skip:
+                profile["portfolio_declined"] = True
+            else:
+                return ["Send the link to your work, or \"no portfolio\". (\"cancel\" stops.)"]
+            self.db.update_user(user["user_key"], profile=profile)
+        if not (pending.get("job") or pending.get("job_text") or pending.get("site")):
+            self.db.update_user(user["user_key"], state="ready", pending={})
+            return ["Without their website or a job listing I'd have nothing real to say about them. Send "
+                    "\"email\" with their website, or paste the job after \"email\"."]
+        pending.pop("need", None)
+        return await self._email_next(self.db.get_user(user["user_key"]), pending)
+
+    async def _write_email(self, user: dict[str, Any], pending: dict[str, Any]) -> list[str]:
+        job = pending.get("job")
+        site = pending.get("site")
+        listing = job.get("url") if job else None
+        found = await self.research.research(site, listing)
+        about_job = ""
+        if job:
+            about_job = (f"JOB LISTING (from {job.get('source', 'a job board')}):\nTitle: {job['title']}\n"
+                         f"Company: {job['company']}\nLocation: {job.get('location', '')}\n"
+                         f"Details: {(job.get('description') or '')[:2000]}")
+        elif pending.get("job_text"):
+            about_job = f"JOB OR NOTES THE USER PASTED:\n{pending['job_text'][:2500]}"
+        company = (job or {}).get("company") or (short_url(site) if site else "the startup")
+        if not found.pages and not about_job:
+            return [f"I couldn't open {short_url(site)} from here, so I have nothing real to say about them yet, and I "
+                    "won't make it up. Check the address, or send \"email\" with a few lines about what they do."]
+        research = found.text or "(I couldn't read their website.)"
+        portfolio = user["profile"].get("portfolio") or None
+        text = await self._write(prompts.COLD_EMAIL, (
+            f"USER PROFILE:\n{profile_brief(user['profile'])}\n\n{self._portfolio_line(user, email=True)}\n\n"
+            f"STARTUP: {company}\n\nCOMPANY RESEARCH:\n{research}\n\n{about_job}"),
+            portfolio=portfolio, allowed=[], known_text=research + about_job)
+        notes = []
+        if found.pages:
+            notes.append(f"I read: {found.read_list()}. Check anything specific I mention before you send it.")
+        if found.failed:
+            notes.append(f"I couldn't open {', '.join(short_url(u) for u in found.failed)}, so this is based on "
+                         "the job listing only. Check the facts before you send it.")
+        elif not site:
+            notes.append("I didn't have their website, so this is based on the job listing only.")
+        if job:
+            notes.append(f"Job link: {job['url']}")
+        about = ({"id": job.get("id"), "title": job["title"], "company": job["company"], "url": job["url"]}
+                 if job else None)
+        self._followup_action(user, {"kind": "proposal", "what": "email to", "label": company, "job": about})
+        return [f"Your cold email to {company}:\n\n{text}", "\n".join(notes)]
+
 
     # ------------------------------------------------------------ daily updates
     def _user_tz(self, user: dict[str, Any]) -> ZoneInfo:
@@ -616,7 +798,7 @@ class Alice:
         lines, asked = [], {"at": now.timestamp(), "standalone": not in_digest}
         action = due.get("action")
         if action and action.get("kind") == "proposal":
-            lines.append(f"How did it go with your proposal for {action['label']}? "
+            lines.append(f"How did it go with your {action.get('what', 'proposal for')} {action['label']}? "
                          "Reply \"sent\" if you sent it, or \"not yet\".")
             asked["proposal"] = action
         elif action:
@@ -803,6 +985,13 @@ class Alice:
             temperature=0.5, max_tokens=700,
         )
         remember = data.get("remember") if isinstance(data.get("remember"), dict) else {}
+        if remember.get("portfolio"):
+            said = {u.lower().rstrip("/") for u in find_urls(text)}
+            given = find_urls(str(remember["portfolio"]))
+            if given and given[0].lower().rstrip("/") in said:
+                remember["portfolio"] = given[0]
+            else:
+                remember.pop("portfolio")  # only a link the user really wrote
         if remember:
             profile = merge_profile(user["profile"], remember)
             if profile != user["profile"]:
@@ -824,6 +1013,11 @@ class Alice:
                 out += await self._proposal(user, job_text=str(args["job_text"]))
             else:
                 out += await self._proposal_command(user, "")
+        elif action == "write_email":
+            num = args.get("job_number")
+            parts = [str(num) if isinstance(num, (int, str)) and str(num).isdigit() else "",
+                     str(args.get("website") or ""), str(args.get("job_text") or "")]
+            out += await self._email_command(user, " ".join(p for p in parts if p))
         elif action == "start_practice":
             out += await self._start_practice(user, str(args.get("practice_type") or "interview"))
         elif action == "set_daily":

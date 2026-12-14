@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
     practice TEXT NOT NULL DEFAULT '{}',     -- JSON: current practice session
     followups TEXT NOT NULL DEFAULT '{}',    -- JSON: what Alice will check in about, and what it asked
     last_checkin_date TEXT,             -- YYYY-MM-DD (user's timezone) of the last check-in question
+    pending TEXT NOT NULL DEFAULT '{}',      -- JSON: a cold email waiting on the startup's website or a portfolio link
     created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -58,12 +59,13 @@ CREATE TABLE IF NOT EXISTS processed_messages (
 );
 """
 
-JSON_FIELDS = {"profile", "last_results", "practice", "followups"}
+JSON_FIELDS = {"profile", "last_results", "practice", "followups", "pending"}
 
 # Columns added after the first release: added to an existing database on start-up.
 NEW_USER_COLUMNS = {
     "followups": "TEXT NOT NULL DEFAULT '{}'",
     "last_checkin_date": "TEXT",
+    "pending": "TEXT NOT NULL DEFAULT '{}'",
 }
 
 

@@ -261,7 +261,6 @@ Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
 - Save and track applications with reminders to follow up.
 - Interview practice with a score history, and CV feedback against a specific job.
 - More languages.
-- Other chat apps if people ask for them.
 
 ## Notes
 

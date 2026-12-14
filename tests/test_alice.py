@@ -959,7 +959,8 @@ class ExtraSourcesTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_source_check_reports_each_source(self):
         status = await self.jobs.check_sources()
-        for key in ("jobicy", "hn", "greenhouse:acmeco", "lever:leverco", "ashby:ashco", "remoteok", "wwr"):
+        for key in ("jobicy", "hn", "greenhouse:acmeco", "lever:leverco", "ashby:ashco", "remoteok", "wwr",
+                    "jooble:developer|Nigeria"):
             self.assertTrue(status[key].endswith("jobs"), key)
         self.assertTrue(status["greenhouse:missing"].startswith("failed"))
 

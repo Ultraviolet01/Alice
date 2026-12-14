@@ -447,7 +447,10 @@ class JobSearch:
         calls = {"remotive": self.remotive, "arbeitnow": self.arbeitnow, "remoteok": self.remoteok,
                  "weworkremotely": self.weworkremotely, "jobicy": self.jobicy,
                  "startups": self.startup_boards, "hn": self.hn_hiring}
-        await asyncio.gather(*(f() for name, f in calls.items() if name in settings.job_sources))
+        tasks = [f() for name, f in calls.items() if name in settings.job_sources]
+        if "jooble" in settings.job_sources and settings.jooble_api_key:
+            tasks.append(self.jooble("developer", settings.default_location))  # a broad search, to test the key
+        await asyncio.gather(*tasks)
         return dict(self.status)
 
     async def candidates(self, profile: dict[str, Any], query: str = "") -> list[Job]:

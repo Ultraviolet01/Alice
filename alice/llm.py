@@ -77,13 +77,19 @@ class LLM:
         }
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        if "gpt-oss" in p.model:
+            # A reasoning model: keep its thinking short so the reply fits in max_tokens.
+            body["reasoning_effort"] = "low"
         r = await self._client.post(
             p.base_url.rstrip("/") + "/chat/completions",
             headers={"Authorization": f"Bearer {p.api_key}"},
             json=body,
         )
         r.raise_for_status()
-        return (r.json()["choices"][0]["message"]["content"] or "").strip()
+        text = (r.json()["choices"][0]["message"].get("content") or "").strip()
+        if not text and max_tokens > 50:
+            raise KeyError("empty reply")  # e.g. a reasoning model used up its tokens: try the next one
+        return text
 
     async def check(self) -> list[tuple[str, str, bool, str]]:
         """Send each AI service a tiny request: (host, model, ok, reason). Used at start-up so the

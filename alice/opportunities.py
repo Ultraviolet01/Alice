@@ -121,8 +121,11 @@ class JobSearch:
         try:
             jobs = await fetch()
         except Exception as e:  # network or format problems shouldn't break the bot
-            log.warning("job source %s failed: %s", key, e)
-            self.status[key] = f"failed ({str(e)[:120]})"
+            err = str(e)
+            if settings.jooble_api_key:
+                err = err.replace(settings.jooble_api_key, "<key>")  # Jooble puts the key in the address
+            log.warning("job source %s failed: %s", key, err)
+            self.status[key] = f"failed ({err[:120]})"
             return hit[1] if hit else []
         self._cache[key] = (time.time(), jobs)
         self.status[key] = f"{len(jobs)} jobs"

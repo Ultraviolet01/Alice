@@ -1592,3 +1592,15 @@ class PlaceTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JoobleKeyLogTest(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_jooble_call_hides_the_key(self):
+        transport = httpx.MockTransport(lambda request: httpx.Response(403))
+        search = JobSearch(httpx.AsyncClient(transport=transport))
+        with self.assertLogs("alice.opportunities", level="WARNING") as logs:
+            self.assertEqual(await search.jooble("designer", "Nigeria"), [])
+        await search.aclose()
+        self.assertNotIn("test-key", " ".join(logs.output))
+        self.assertIn("<key>", search.status["jooble:designer|Nigeria"])
+

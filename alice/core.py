@@ -41,6 +41,9 @@ ONBOARDING = [
     ("location", "Last one: where are you based, and are you open to remote work? (e.g. \"Ilorin, yes remote\")"),
 ]
 
+# "forget me", "Forget me please", "forget me confirm" (the last word confirms the delete)
+FORGET_ME = re.compile(r"^/?forget\s+me\b[\s!.,]*(?:please\s*)?(confirm)?[\s!.]*$", re.IGNORECASE)
+
 MENU = (
     "Here's what I can do. Just type a command or tell me in your own words:\n\n"
     "profile: see your tailored profile\n"
@@ -52,7 +55,7 @@ MENU = (
     "update I also know React: tell me something new about you\n"
     "Send your CV (PDF or Word) any time and I'll update your profile from it\n"
     "privacy: what I keep about you and who processes it\n"
-    "reset: delete everything I know about you"
+    "reset (or \"forget me\"): delete everything I know about you"
 )
 
 PROFILE_KEYS = {"name", "background", "skills", "experience_level", "experience", "desired_roles",
@@ -68,7 +71,7 @@ PRIVACY = (
     "a backup service is only used if the main one is busy). "
     "Don't send ID numbers, bank details or passwords.\n"
     "- Chat messages are deleted automatically after {days} days.\n"
-    "- Send \"reset\" any time to delete everything I know about you."
+    "- Send \"reset\" or \"forget me\" any time to delete everything I know about you."
 )
 
 def says_yes_to_remote(answer: str) -> bool:
@@ -215,6 +218,9 @@ class Alice:
         return out
 
     async def _route(self, user: dict[str, Any], text: str) -> list[str]:
+        forget = FORGET_ME.match(text.strip())
+        if forget:  # "forget me" is a plain-words way to say "reset"
+            text = "reset " + (forget.group(1) or "")
         cmd, _, arg = text.lstrip("/").partition(" ")
         cmd = cmd.lower().split("@")[0]  # Telegram adds @botname in groups
         arg = arg.strip()
@@ -230,7 +236,8 @@ class Alice:
             if arg.lower() == "confirm":
                 self.db.delete_user(key)
                 return ["Done. I've deleted everything I knew about you. Send \"start\" any time to begin again."]
-            return ["This deletes your profile, history and settings. Send \"reset confirm\" to go ahead."]
+            word = "forget me" if forget else "reset"
+            return [f"This deletes your profile, history and settings. Send \"{word} confirm\" to go ahead."]
         if user["state"] == "onboarding":
             return await self._onboarding_answer(user, text)
         if user["state"] == "practice":

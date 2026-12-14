@@ -19,7 +19,7 @@ Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free ti
 | Daily updates | `daily 08:00` (or `daily 7:30pm`), `daily off`, `timezone Africa/Lagos`. Only new jobs are sent; nothing repeats. |
 | Conversation practice | `practice interview`, `practice client`, `practice salary`, `practice networking`. One coaching tip per turn, then a score and feedback on `end`. |
 | Free chat | Ask anything about careers. Alice decides when to search, write a proposal, start practice or set a schedule. |
-| Privacy | `privacy` explains what Alice keeps and who processes it. `reset` deletes everything. |
+| Privacy | `privacy` explains what Alice keeps and who processes it. `reset` or `forget me` deletes everything. |
 
 ## How it works
 

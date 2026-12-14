@@ -386,6 +386,18 @@ class AliceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.message_count("telegram:1"), 0)   # nothing written back after delete
         self.assertEqual(self.db.seen_job_ids("telegram:1"), set())
 
+    async def test_forget_me_works_like_reset(self):
+        await self.onboard()
+        self.assertIn("forget me confirm", (await self.say("Forget me please"))[0])
+        self.assertIsNotNone(self.db.get_user("telegram:1"))   # asking alone deletes nothing
+        await self.say("forget me confirm")
+        self.assertIsNone(self.db.get_user("telegram:1"))
+
+    async def test_forget_inside_a_sentence_is_not_a_delete(self):
+        await self.onboard()
+        await self.say("don't forget me when new design jobs come in")
+        self.assertIsNotNone(self.db.get_user("telegram:1"))
+
     async def test_privacy_command_and_no_cv_text_kept(self):
         reply = (await self.say("hi"))[0]
         self.assertIn("privacy", reply)

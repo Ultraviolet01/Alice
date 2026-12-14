@@ -281,6 +281,38 @@ class TidyTextTest(AliceBase):
         self.assertLess(len(replies[-1].splitlines()), 6)  # not the whole command list
         self.assertIn("help", replies[-1])
 
+    async def test_buttons_work_like_commands(self):
+        from alice.core import button_command
+        self.assertEqual(button_command("🔍 Find jobs"), "find")
+        self.assertEqual(button_command("❓ Help"), "help")
+        self.assertIsNone(button_command("find jobs in Lagos"))
+        self.assertIsNone(self.alice.wants_buttons("telegram", "1"))  # no user yet
+        await self.say("/start")
+        self.assertFalse(self.alice.wants_buttons("telegram", "1"))   # setting up: no buttons
+        await self.onboard()
+        self.assertTrue(self.alice.wants_buttons("telegram", "1"))
+        greeting = (await self.say("/start"))[0]
+        self.assertIn("Tap a button", greeting)
+        self.assertNotIn("proposal 2", greeting)
+        daily = (await self.say("⏰ Daily updates"))[0]
+        self.assertIn("daily 08:00", daily)
+        self.assertIn("Writing to a job", (await self.say("❓ Help"))[0])
+
+    async def test_button_ends_practice(self):
+        await self.onboard()
+        await self.say("practice interview")
+        replies = await self.say("👤 My profile")
+        self.assertIn("Practice ended", replies[0])
+        self.assertEqual(self.db.get_user("telegram:1")["state"], "ready")
+
+    async def test_job_numbers_are_explained(self):
+        from alice.core import MENU, WRITE_TO_JOB
+        from alice.opportunities import Job, format_job
+        self.assertIn("Every job I send you has a number", MENU)
+        self.assertIn("proposal 1", WRITE_TO_JOB)
+        job = Job(id="x", title="UI Designer", company="Acme", location="Remote", url="https://a.co", source="remotive")
+        self.assertTrue(format_job(1, job).startswith("**Job 1: UI Designer**"))
+
     def test_telegram_formatting(self):
         from alice.channels import plain_text, telegram_html, whatsapp_text
 
@@ -288,7 +320,8 @@ class TidyTextTest(AliceBase):
         out = telegram_html(text)
         self.assertIn("<b>Jobs</b>", out)
         self.assertIn("<b>Headline:</b> UI &lt;designer&gt; &amp; dev", out)
-        self.assertIn("• Send <code>find</code> or <code>update I also know React</code>", out)
+        self.assertIn('• Send "<b>find</b>" or "<b>update I also know React</b>"', out)
+        self.assertNotIn("<code>", out)  # one font throughout
         self.assertIn('"Hello there"', telegram_html('Say "Hello there"'))  # not a command, left alone
         self.assertIn("*Jobs*", whatsapp_text(text))
         self.assertEqual(plain_text("**Jobs**"), "Jobs")
@@ -624,7 +657,7 @@ class FollowupTest(AliceBase):
         self.assertIn("asked", self.db.get_user("telegram:1")["followups"])
         self.assertIn("No problem", (await self.say_at("none", at(15, 10, 5)))[0])
         self.assertEqual(self.db.applications("telegram:1"), [])
-        self.assertIn("applied 2", (await self.say_at("applied", at(15, 10, 6)))[0])  # nothing yet: how to
+        self.assertIn("applied 1", (await self.say_at("applied", at(15, 10, 6)))[0])  # nothing yet: how to
 
     async def test_proposal_followed_up_hours_later_in_one_message(self):
         await self.onboard_at(at(14, 10))

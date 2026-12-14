@@ -524,7 +524,7 @@ def profile_brief(profile: dict[str, Any]) -> str:
 
 
 def format_job(i: int, job: Job) -> str:
-    lines = [f"{i}. {job.title}", f"   {job.company} · {job.location}"]
+    lines = [f"**Job {i}: {job.title}**", f"   {job.company} · {job.location}"]
     extra = " · ".join(x for x in (job.job_type, job.salary, f"posted {job.posted}" if job.posted else "") if x)
     if extra:
         lines.append(f"   {extra}")

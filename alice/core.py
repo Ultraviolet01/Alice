@@ -77,41 +77,54 @@ ONBOARDING = [
 FORGET_ME = re.compile(r"^/?forget\s+me\b[\s!.,]*(?:please\s*)?(confirm)?[\s!.]*$", re.IGNORECASE)
 
 MENU = (
-    "Here's everything I can do. Send a command, or just tell me in your own words.\n\n"
+    "Here's everything I can do. Type a command, or just tell me what you need in your own words.\n\n"
     "**Jobs**\n"
-    "- \"find\": opportunities that match you, or a search like \"find data analyst internship\"\n"
-    "- \"daily 08:00\": matching jobs every morning at 8. \"daily off\" stops them\n"
-    "- \"applied 2\": tell me you applied to job 2\n\n"
-    "**Writing**\n"
-    "- \"proposal 2\": a proposal for job 2 from your last search\n"
-    "- \"email 2\": a cold email to the startup behind job 2, after I read their website\n"
+    "- \"find\": jobs that match your profile\n"
+    "- \"find data analyst internship\": search for something specific\n"
+    "- \"daily 08:00\": new matches every morning at 8. \"daily off\" stops them\n\n"
+    "**Writing to a job**\n"
+    "Every job I send you has a number. Use it to pick the job:\n"
+    "- \"proposal 1\": an application for job 1\n"
+    "- \"email 1\": a cold email to the company behind job 1, after I read their website\n"
+    "- \"applied 1\": tell me you applied to job 1\n"
     "- \"portfolio\" and a link: the link I put in your emails\n\n"
     "**Your profile**\n"
     "- \"profile\": see your tailored profile\n"
-    "- \"update\" and something new, like \"update I also know React\"\n"
+    "- \"update I also know React\": tell me something new\n"
     "- Send your CV (PDF or Word) any time and I'll refresh your profile\n\n"
     "**Practice**\n"
-    "- \"practice interview\": a mock interview. Also client, salary or networking. \"end\" finishes\n\n"
+    "- \"practice interview\": a mock interview. You can also practise client, salary or networking. "
+    "\"end\" finishes\n\n"
     "**Settings**\n"
     "- \"timezone Africa/Lagos\": set your time zone\n"
     "- \"privacy\": what I keep about you\n"
     "- \"forget me\": delete everything I know about you"
 )
 
-# The short list after a new profile and in a greeting, so the next step isn't buried.
+# The short note after a new profile, so the next step isn't buried.
 NEXT_STEPS = (
-    "Want matching jobs every morning? Send \"daily 08:00\" (any time works).\n"
-    "Or send \"find\" to search right now.\n\n"
-    "You can also try \"proposal 2\", \"email 2\" or \"practice interview\". "
-    "Send \"help\" to see everything I can do."
+    "What next? Send \"find\" to see jobs that match you now, or \"daily 08:00\" to get new matches "
+    "every morning.\n\nSend \"help\" any time to see everything I can do."
 )
-QUICK = (
-    "- \"find\": jobs that match you\n"
-    "- \"proposal 2\" or \"email 2\": write to job 2 from your last search\n"
-    "- \"practice interview\": a mock interview\n"
-    "- \"profile\": your tailored profile\n\n"
-    "Send \"help\" to see everything."
-)
+
+WRITE_TO_JOB = ("To use one of these jobs, send its number: \"proposal 1\" writes an application for job 1, "
+                "\"email 1\" writes a cold email to that company, and \"applied 1\" tells me you've applied.")
+
+# Main actions. Telegram shows these as buttons; typing the same words works everywhere.
+BUTTONS = {
+    "find jobs": "find",
+    "my profile": "profile",
+    "practice interview": "practice interview",
+    "daily updates": "daily",
+    "help": "help",
+}
+BUTTON_ROWS = [["🔍 Find jobs", "👤 My profile"], ["🎤 Practice interview", "⏰ Daily updates"], ["❓ Help"]]
+
+
+def button_command(text: str) -> str | None:
+    """'🔍 Find jobs' (a button tap) -> 'find'. None if the text isn't a button label."""
+    label = re.sub(r"^[^A-Za-z]+", "", text or "").strip().lower()
+    return BUTTONS.get(label)
 
 PROFILE_KEYS = {"name", "background", "skills", "experience_level", "experience", "desired_roles",
                 "opportunity_types", "location", "remote_ok", "goals", "search_keywords", "notes", "portfolio"}
@@ -299,6 +312,15 @@ class Alice:
         forget = FORGET_ME.match(text.strip())
         if forget:  # "forget me" is a plain-words way to say "reset"
             text = "reset " + (forget.group(1) or "")
+        button = button_command(text)
+        if button and user["state"] in ("ready", "awaiting_job", "awaiting_email", "practice"):
+            if user["state"] == "practice":  # a tap on a button ends the practice session first
+                ended = await self._end_practice(user)
+                return ended + await self._route(self.db.get_user(user["user_key"]), button)
+            if user["state"] != "ready":
+                self.db.update_user(user["user_key"], state="ready", pending={})
+                user = self.db.get_user(user["user_key"])
+            text = button
         cmd, _, arg = text.lstrip("/").partition(" ")
         cmd = cmd.lower().split("@")[0]  # Telegram adds @botname in groups
         arg = arg.strip()
@@ -376,10 +398,24 @@ class Alice:
         question = re.sub(r"^(Nice to meet you, [^!]*! |Last one: )", "", question)
         return [f"Hi {name}, welcome back! Let's pick up where we left off.\n\n" + question[0].upper() + question[1:]]
 
+    def wants_buttons(self, channel: str, chat_id: str) -> bool | None:
+        """True: show the main buttons. False: hide them (setting up or mid-conversation). None: no user yet."""
+        user = self.db.get_user(f"{channel}:{chat_id}")
+        if not user:
+            return None
+        return user["state"] == "ready"
+
     def _greeting(self, user: dict[str, Any]) -> str:
         name = (user["profile"].get("name") or "").split(" ")[0]
         hello = f"Hi {name}!" if name else "Hi!"
-        return f"{hello} What can I help you with today?\n\n" + QUICK
+        if user["channel"] == "telegram":
+            return f"{hello} What can I help you with today?\n\nTap a button below, or just tell me what you need."
+        return (f"{hello} What can I help you with today?\n\n"
+                "- \"find\": jobs that match you\n"
+                "- \"profile\": your tailored profile\n"
+                "- \"practice interview\": a mock interview\n"
+                "- \"daily 08:00\": new matches every morning\n\n"
+                "Or just tell me what you need. Send \"help\" to see everything.")
 
     async def _onboarding_answer(self, user: dict[str, Any], text: str) -> list[str]:
         step = user["onboarding_step"]
@@ -468,7 +504,7 @@ class Alice:
                     "\"find remote customer support\", or check again later.")
         head = f"Here are {len(jobs)} opportunities that match you" + (f" for \"{query}\"" if query else "") + ":"
         body = "\n\n".join(format_job(i + 1, j) for i, j in enumerate(jobs))
-        return f"{head}\n\n{body}\n\nWant a proposal for one? Send \"proposal 1\" (or 2, 3...).\n{NOT_VERIFIED}"
+        return f"{head}\n\n{body}\n\n{WRITE_TO_JOB}\n\n{NOT_VERIFIED}"
 
     async def find_jobs(self, user: dict[str, Any], query: str = "", *, exclude_seen: bool = False,
                         n: int = 5, record: bool = True) -> list[Job]:
@@ -580,7 +616,7 @@ class Alice:
         site = urls[0] if urls else None
         job_text = rest if len(rest) > 40 else ""
         if not (job or site or job_text):
-            return ["Which startup should I write to? Send \"email 2\" for job 2 from your last list, or \"email\" "
+            return ["Which startup should I write to? Send \"email 1\" for job 1 in the last list of jobs I sent you, or \"email\" "
                     "with their website, e.g. \"email acme.com\". I'll read their site before I write."]
         pending = {"kind": "email", "job": job, "job_text": job_text, "site": site}
         return await self._email_next(user, pending)
@@ -712,6 +748,13 @@ class Alice:
         if arg.lower() in ("off", "stop", "no", "cancel"):
             self.db.update_user(user["user_key"], daily_time=None)
             return "Daily updates are off. Send \"daily 08:00\" to turn them back on."
+        if not arg.strip():
+            if user.get("daily_time"):
+                tz = user.get("timezone") or settings.default_timezone
+                return (f"Your daily update comes at {user['daily_time']} ({tz}). Send \"daily 07:00\" to change "
+                        "the time, or \"daily off\" to stop it.")
+            return ("I can send you new matching jobs every morning. Send \"daily 08:00\" to start, "
+                    "with any time you like.")
         t = parse_time(arg)
         if not t:
             return "Tell me a time, e.g. \"daily 08:00\" or \"daily 7:30pm\"."
@@ -753,7 +796,7 @@ class Alice:
                 parts.append("Today's new matches:")
         if jobs:
             parts.append("\n\n".join(format_job(i + 1, j) for i, j in enumerate(jobs)))
-            parts.append("Send \"proposal 1\" (or 2, 3) and I'll write your application.\n" + NOT_VERIFIED)
+            parts.append(WRITE_TO_JOB + "\n\n" + NOT_VERIFIED)
         else:
             parts.append("No new matches today. Try \"find\" with other words, or \"practice interview\" to stay sharp.")
         try:
@@ -978,7 +1021,7 @@ class Alice:
         apps = self.db.applications(user["user_key"])
         if not apps:
             return ("You haven't told me about any applications yet. After you apply to a job from my list, "
-                    "send \"applied\" with its number, like \"applied 2\".")
+                    "send \"applied\" with its number, like \"applied 1\".")
         tz = self._user_tz(user)
         lines = [f"- {a['title']} at {a['company']} "
                  f"({dt.datetime.fromtimestamp(a['applied_at'], tz).strftime('%a %d %b')})" for a in apps[:20]]

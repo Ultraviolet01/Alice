@@ -47,11 +47,11 @@ BOLD = re.compile(r"\*\*([^*\n]+)\*\*")
 
 
 def telegram_html(text: str) -> str:
-    """Telegram HTML: bold headings and profile labels, tap-to-copy commands, bullet dots."""
+    """Telegram HTML: bold headings, profile labels and commands, bullet dots. One font throughout."""
     out = html.escape(text or "", quote=False)
     out = BOLD.sub(r"<b>\1</b>", out)
     out = LABEL.sub(r"<b>\1:</b>", out)
-    out = QUOTED_COMMAND.sub(r"<code>\1</code>", out)
+    out = QUOTED_COMMAND.sub(r'"<b>\1</b>"', out)
     out = re.sub(r"^- ", "• ", out, flags=re.MULTILINE)
     return out
 

@@ -1,9 +1,9 @@
-# fly.toml app configuration file generated for alice-vp2yuw on 2026-12-14T06:39:28Z
+# fly.toml app configuration file generated for alice on 2026-12-14T07:03:14Z
 #
 # See https://docs.fly.io/reference/configuration for information about how to use this file.
 #
 
-app = 'alice-vp2yuw'
+app = 'alice'
 primary_region = 'iad'
 
 [build]
@@ -27,6 +27,6 @@ primary_region = 'iad'
   processes = ['app']
 
 [[vm]]
-  memory = '1gb'
+  memory = '256mb'
   cpu_kind = 'shared'
   cpus = 1

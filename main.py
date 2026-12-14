@@ -28,13 +28,20 @@ async def log_ai_check(llm: LLM) -> None:
         (log.info if ok else log.warning)("AI check: %s (%s): %s", host, model, "OK" if ok else reason)
 
 
+async def log_job_source_check(search: JobSearch) -> None:
+    for source, result in sorted((await search.check_sources()).items()):
+        (log.warning if result.startswith("failed") else log.info)("Job source check: %s: %s", source, result)
+
+
 async def main(mode: str) -> None:
     llm = LLM()
     if not llm.available:
         log.warning("No LLM key set (LLM_API_KEY). Alice will fail on AI replies until you add one.")
     else:
         asyncio.create_task(log_ai_check(llm))  # in the background, so the bot starts straight away
-    alice = Alice(DB(settings.db_path), llm, JobSearch())
+    search = JobSearch()
+    alice = Alice(DB(settings.db_path), llm, search)
+    asyncio.create_task(log_job_source_check(search))  # fills the job cache and logs which sources answered
     senders = {}
     jobs = []
 

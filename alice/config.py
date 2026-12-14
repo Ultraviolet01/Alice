@@ -26,6 +26,30 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
+DEFAULT_JOB_SOURCES = "remotive,arbeitnow,jooble,himalayas,remoteok,weworkremotely,jobicy,startups,hn"
+# A starting list of startups that hire remotely. Change it with STARTUP_BOARDS; a wrong name only logs a warning.
+DEFAULT_STARTUP_BOARDS = (
+    "greenhouse:gitlab=GitLab,greenhouse:vercel=Vercel,greenhouse:figma=Figma,"
+    "lever:mistral=Mistral AI,"
+    "ashby:supabase=Supabase,ashby:linear=Linear,ashby:ramp=Ramp,ashby:posthog=PostHog"
+)
+
+
+def parse_startup_boards(raw: str) -> list[tuple[str, str, str]]:
+    """'greenhouse:gitlab=GitLab, ashby:linear' -> [('greenhouse', 'gitlab', 'GitLab'), ('ashby', 'linear', 'Linear')]."""
+    out = []
+    for item in raw.split(","):
+        item = item.strip()
+        if ":" not in item:
+            continue
+        ats, rest = item.split(":", 1)
+        board, _, name = rest.partition("=")
+        ats, board, name = ats.strip().lower(), board.strip(), name.strip()
+        if ats in ("greenhouse", "lever", "ashby") and board:
+            out.append((ats, board, name or board.replace("-", " ").title()))
+    return out
+
+
 @dataclass
 class LLMProvider:
     base_url: str
@@ -74,10 +98,15 @@ class Settings:
         return [p for p in (self.llm, self.llm_fallback, self.llm_zai, self.llm_nvidia) if p.configured]
 
     # Job sources: comma-separated subset of
-    # remotive,arbeitnow,jooble,himalayas,remoteok,weworkremotely
+    # remotive,arbeitnow,jooble,himalayas,remoteok,weworkremotely,jobicy,startups,hn
     job_sources: list[str] = field(default_factory=lambda: [
-        s.strip().lower() for s in _env("JOB_SOURCES", "remotive,arbeitnow,jooble,himalayas,remoteok,weworkremotely").split(",") if s.strip()
+        s.strip().lower() for s in _env("JOB_SOURCES", DEFAULT_JOB_SOURCES).split(",") if s.strip()
     ])
+    # Startup job pages to read for the "startups" source: ats:board=Company Name, comma-separated.
+    # ats is greenhouse, lever or ashby; board is the name in the company's job page address,
+    # e.g. job-boards.greenhouse.io/gitlab, jobs.lever.co/mistral, jobs.ashbyhq.com/supabase.
+    startup_boards: list[tuple[str, str, str]] = field(default_factory=lambda: parse_startup_boards(
+        _env("STARTUP_BOARDS") or DEFAULT_STARTUP_BOARDS))
     jooble_api_key: str = field(default_factory=lambda: _env("JOOBLE_API_KEY"))
     # Each Jooble country site has its own key. ng.jooble.org = Nigeria.
     jooble_host: str = field(default_factory=lambda: _env("JOOBLE_HOST", "ng.jooble.org"))

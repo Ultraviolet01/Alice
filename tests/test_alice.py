@@ -94,6 +94,57 @@ WWR_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
 </item>
 </channel></rss>"""
 
+JOBICY = {"jobCount": 2, "jobs": [
+    {"id": 501, "url": "https://jobicy.com/jobs/501-junior-ui-designer", "jobSlug": "501-junior-ui-designer",
+     "jobTitle": "Junior UI Designer &amp; Illustrator", "companyName": "Pixel Nest", "jobIndustry": ["Design &amp; Multimedia"],
+     "jobType": ["full-time"], "jobGeo": "EMEA", "jobLevel": "Junior", "jobExcerpt": "Figma UI work",
+     "jobDescription": "<p>Design app screens in <b>Figma</b>.</p>", "pubDate": "2026-12-12 09:00:00",
+     "salaryMin": 20000, "salaryMax": 28000, "salaryCurrency": "USD", "salaryPeriod": "yearly"},
+    {"id": 502, "url": "https://jobicy.com/jobs/502-data-analyst", "jobTitle": "Data Analyst", "companyName": "Numbr",
+     "jobIndustry": ["Data Science"], "jobType": "contract", "jobGeo": "Anywhere", "jobLevel": "Any",
+     "jobExcerpt": "SQL", "jobDescription": "SQL and dashboards", "pubDate": "2026-12-11 09:00:00"},
+]}
+GREENHOUSE = {"jobs": [
+    {"id": 7001, "title": "Product Designer, Growth", "updated_at": "2026-12-10T12:00:00-05:00",
+     "first_published": "2026-12-09T12:00:00-05:00",
+     "location": {"name": "Remote, EMEA"}, "absolute_url": "https://job-boards.greenhouse.io/acmeco/jobs/7001",
+     "content": "&lt;p&gt;You will own &lt;b&gt;Figma&lt;/b&gt; prototypes.&lt;/p&gt;",
+     "departments": [{"id": 1, "name": "Design"}]},
+]}
+LEVER = [
+    {"id": "abc-123", "text": "UI Designer (Contract)", "hostedUrl": "https://jobs.lever.co/leverco/abc-123",
+     "applyUrl": "https://jobs.lever.co/leverco/abc-123/apply", "createdAt": 1797033600000,
+     "categories": {"team": "Design", "location": "Lagos, Nigeria", "commitment": "Contract", "allLocations": ["Lagos, Nigeria"]},
+     "workplaceType": "hybrid", "descriptionPlain": "Figma, design systems."},
+]
+ASHBY = {"jobs": [
+    {"id": "a1", "title": "Design Intern", "location": "Remote", "isRemote": True, "workplaceType": "Remote",
+     "employmentType": "Intern", "publishedAt": "2026-12-12T08:00:00.000+00:00",
+     "jobUrl": "https://jobs.ashbyhq.com/ashco/a1", "applyUrl": "https://jobs.ashbyhq.com/ashco/a1/application",
+     "descriptionPlain": "Learn Figma with our design team.", "isListed": True,
+     "compensation": {"compensationTierSummary": "$2K per month"}},
+    {"id": "a2", "title": "Hidden Designer Role", "location": "Remote", "isRemote": True, "workplaceType": "Remote",
+     "employmentType": "FullTime", "publishedAt": "2026-12-12T08:00:00.000+00:00",
+     "jobUrl": "https://jobs.ashbyhq.com/ashco/a2", "descriptionPlain": "Figma", "isListed": False},
+    {"id": "a3", "title": "Visual Designer", "location": "Berlin", "isRemote": True, "workplaceType": "Hybrid",
+     "employmentType": "FullTime", "publishedAt": "2026-12-11T08:00:00.000+00:00",
+     "jobUrl": "https://jobs.ashbyhq.com/ashco/a3", "descriptionPlain": "Figma, branding", "isListed": True},
+]}
+HN_STORIES = {"hits": [
+    {"objectID": "4444", "title": "Ask HN: Who wants to be hired? (December 2026)", "created_at_i": 1796112000},
+    {"objectID": "4321", "title": "Ask HN: Who is hiring? (December 2026)", "created_at_i": 1796112000},
+]}
+HN_COMMENTS = {"hits": [
+    {"objectID": "5001", "parent_id": 4321, "story_id": 4321, "created_at_i": 1796976000,
+     "comment_text": "Fernly | Junior Product Designer | REMOTE (worldwide) | Full-time | https://fernly.example<p>We need a Figma designer for our app."},
+    {"objectID": "5002", "parent_id": 5001, "story_id": 4321, "created_at_i": 1796976000,
+     "comment_text": "Is this open to juniors?"},
+    {"objectID": "5003", "parent_id": 4321, "story_id": 4321, "created_at_i": 1796976000,
+     "comment_text": "Shout out to everyone hiring this month!"},
+    {"objectID": "5004", "parent_id": 4321, "story_id": 4321, "created_at_i": 1796976000,
+     "comment_text": "Orbit Labs (YC W26) | Berlin, ONSITE | Senior Designer<p>Brand and Figma work."},
+]}
+
 
 def extra_sources_transport(calls: list[str]) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
@@ -106,6 +157,23 @@ def extra_sources_transport(calls: list[str]) -> httpx.MockTransport:
             return httpx.Response(200, json=REMOTEOK)
         if request.url.host == "weworkremotely.com":
             return httpx.Response(200, content=WWR_RSS, headers={"content-type": "application/rss+xml"})
+        if request.url.host == "jobicy.com":
+            return httpx.Response(200, json=JOBICY)
+        if request.url.host == "boards-api.greenhouse.io":
+            if request.url.path == "/v1/boards/acmeco/jobs":
+                return httpx.Response(200, json=GREENHOUSE)
+            return httpx.Response(404, json={"status": 404, "error": "Job not found"})
+        if request.url.host == "api.lever.co" and request.url.path == "/v0/postings/leverco":
+            return httpx.Response(200, json=LEVER)
+        if request.url.host == "api.ashbyhq.com" and request.url.path == "/posting-api/job-board/ashco":
+            return httpx.Response(200, json=ASHBY)
+        if request.url.host == "hn.algolia.com":
+            tags = request.url.params.get("tags", "")
+            if tags == "story,author_whoishiring":
+                return httpx.Response(200, json=HN_STORIES)
+            if tags == "comment,story_4321":
+                return httpx.Response(200, json=HN_COMMENTS)
+            return httpx.Response(200, json={"hits": []})
         return mock_transport(calls).handle_request(request)
     return httpx.MockTransport(handler)
 
@@ -769,6 +837,11 @@ class ExtraSourcesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.calls: list[str] = []
         self.jobs = JobSearch(httpx.AsyncClient(transport=extra_sources_transport(self.calls)))
+        boards = [("greenhouse", "acmeco", "AcmeCo"), ("lever", "leverco", "LeverCo"),
+                  ("ashby", "ashco", "AshCo"), ("greenhouse", "missing", "Missing Inc")]
+        patcher = mock.patch.object(opportunities.settings, "startup_boards", boards)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     async def asyncTearDown(self):
         await self.jobs.aclose()
@@ -813,11 +886,16 @@ class ExtraSourcesTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch("alice.opportunities.is_fresh", lambda j: not j.title.startswith("Old")):
             jobs = await self.jobs.candidates(profile)
         sources = {j.source for j in jobs}
-        self.assertTrue({"Himalayas", "Remote OK", "We Work Remotely", "Remotive"} <= sources)
+        self.assertTrue({"Himalayas", "Remote OK", "We Work Remotely", "Remotive", "Jobicy",
+                         "AcmeCo careers page", "LeverCo careers page", "AshCo careers page",
+                         "Hacker News: Who is hiring"} <= sources)
         brightlabs = [j for j in jobs if j.company == "Brightlabs"]
         self.assertEqual(len(brightlabs), 1)  # the same role on two boards is shown once
         allowed = set(REMOTIVE_URLS + OTHER_URLS) | {j["applicationLink"] for j in HIMALAYAS["jobs"]} \
-            | {j["url"] for j in REMOTEOK if "url" in j} | {"https://weworkremotely.com/remote-jobs/canvas-studio-visual-designer"}
+            | {j["url"] for j in REMOTEOK if "url" in j} | {"https://weworkremotely.com/remote-jobs/canvas-studio-visual-designer"} \
+            | {j["url"] for j in JOBICY["jobs"]} | {j["absolute_url"] for j in GREENHOUSE["jobs"]} \
+            | {j["hostedUrl"] for j in LEVER} | {j["jobUrl"] for j in ASHBY["jobs"]} \
+            | {f"https://news.ycombinator.com/item?id={c['objectID']}" for c in HN_COMMENTS["hits"]}
         for j in jobs:
             self.assertIn(j.url, allowed)  # every link comes from a source's own data
 
@@ -825,6 +903,67 @@ class ExtraSourcesTest(unittest.IsolatedAsyncioTestCase):
         profile = {"skills": ["Figma"], "desired_roles": ["designer"], "location": "Nigeria"}
         jobs = await self.jobs.candidates(profile)
         self.assertNotIn("Old Designer Role", [j.title for j in jobs])
+
+    async def test_jobicy_parsing(self):
+        jobs = await self.jobs.jobicy()
+        first = jobs[0]
+        self.assertEqual(first.url, JOBICY["jobs"][0]["url"])  # Jobicy's own listing, as its terms ask
+        self.assertEqual(first.title, "Junior UI Designer & Illustrator")
+        self.assertEqual(first.source, "Jobicy")
+        self.assertEqual(first.location, "EMEA")
+        self.assertEqual(first.posted, "2026-12-12")
+        self.assertEqual(first.job_type, "full-time")
+        self.assertIn("Figma", first.description)
+        self.assertNotIn("<", first.description)
+        self.assertTrue(first.salary)
+        self.assertEqual(jobs[1].job_type, "contract")
+        await self.jobs.jobicy()  # cached: Jobicy asks for at most one fetch an hour
+        self.assertEqual(sum("jobicy.com" in c for c in self.calls), 1)
+
+    async def test_startup_boards(self):
+        jobs = await self.jobs.startup_boards()
+        by_url = {j.url: j for j in jobs}
+        gh = by_url["https://job-boards.greenhouse.io/acmeco/jobs/7001"]
+        self.assertEqual((gh.company, gh.source, gh.posted), ("AcmeCo", "AcmeCo careers page", "2026-12-09"))
+        self.assertTrue(gh.remote)
+        self.assertEqual(gh.description, "You will own Figma prototypes.")  # escaped HTML is decoded and stripped
+        lv = by_url["https://jobs.lever.co/leverco/abc-123"]
+        self.assertEqual((lv.company, lv.job_type, lv.location, lv.posted), ("LeverCo", "Contract", "Lagos, Nigeria", "2026-12-12"))
+        self.assertFalse(lv.remote)
+        self.assertIn("https://jobs.ashbyhq.com/ashco/a1", by_url)
+        self.assertNotIn("https://jobs.ashbyhq.com/ashco/a2", by_url)  # unlisted jobs are skipped
+        ash = by_url["https://jobs.ashbyhq.com/ashco/a1"]
+        self.assertEqual((ash.job_type, ash.salary), ("Internship", "$2K per month"))
+        self.assertFalse(by_url["https://jobs.ashbyhq.com/ashco/a3"].remote)  # hybrid isn't remote
+        self.assertTrue(self.jobs.status["greenhouse:missing"].startswith("failed"))  # a wrong board only logs
+
+    async def test_startup_board_names_are_checked(self):
+        self.assertEqual(await self.jobs.startup_board("greenhouse", "../admin", "X"), [])
+        self.assertEqual(await self.jobs.startup_board("workday", "acmeco", "X"), [])
+        self.assertFalse(any("admin" in c for c in self.calls))
+
+    async def test_hn_who_is_hiring(self):
+        jobs = await self.jobs.hn_hiring()
+        self.assertEqual([j.url for j in jobs], ["https://news.ycombinator.com/item?id=5001",
+                                                 "https://news.ycombinator.com/item?id=5004"])
+        fern, orbit = jobs
+        self.assertEqual((fern.company, fern.title, fern.job_type), ("Fernly", "Junior Product Designer", "Full-time"))
+        self.assertTrue(fern.remote)
+        self.assertEqual(fern.source, "Hacker News: Who is hiring")
+        self.assertEqual((orbit.company, orbit.title, orbit.location), ("Orbit Labs", "Senior Designer", "Berlin, ONSITE"))
+        self.assertFalse(orbit.remote)
+        self.assertTrue(any("story_4321" in c for c in self.calls))  # the hiring thread, not "who wants to be hired"
+
+    async def test_source_check_reports_each_source(self):
+        status = await self.jobs.check_sources()
+        for key in ("jobicy", "hn", "greenhouse:acmeco", "lever:leverco", "ashby:ashco", "remoteok", "wwr"):
+            self.assertTrue(status[key].endswith("jobs"), key)
+        self.assertTrue(status["greenhouse:missing"].startswith("failed"))
+
+    def test_startup_boards_setting(self):
+        from alice.config import parse_startup_boards
+        self.assertEqual(parse_startup_boards("greenhouse:gitlab=GitLab, ashby:linear ,bad, workday:x=Y, lever:"),
+                         [("greenhouse", "gitlab", "GitLab"), ("ashby", "linear", "Linear")])
 
     def test_every_source_is_credited_with_a_link(self):
         for source, link in SOURCE_LINKS.items():

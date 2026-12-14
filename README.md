@@ -31,7 +31,8 @@ Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free ti
 ```
 Telegram (polling) ─┐                ┌─ LLM (Groq free tier, any OpenAI-compatible API, with backups)
                     ├─> alice/core.py┼─ Job feeds: Remotive, Arbeitnow, Himalayas, Remote OK,
-                    │   (the agent)  │  We Work Remotely, Jooble (Nigeria)
+                    │   (the agent)  │  We Work Remotely, Jobicy, Jooble (Nigeria), startup job
+                    │                │  pages (Greenhouse, Lever, Ashby), Hacker News "Who is hiring"
 WhatsApp (webhook) ─┘                ├─ CV reader: PDF and Word
                                      └─ SQLite memory: profile, chat history, jobs already shown
                     scheduler.py ──> daily digests at each user's chosen time, and check-ins
@@ -77,8 +78,8 @@ WhatsApp (webhook) ─┘                ├─ CV reader: PDF and Word
   portfolio comes only from the user: a GitHub, Behance, Dribbble or similar link in their CV or
   introduction, a link they send, or `portfolio <link>`. With none, Alice asks; `no portfolio` makes
   the email say the CV is attached.
-- **Free-tier friendly.** About 1 to 2 LLM calls per action. All six job sources are free.
-  Remotive, Remote OK and We Work Remotely are cached for 6 hours, Himalayas for 12 hours (its data
+- **Free-tier friendly.** About 1 to 2 LLM calls per action. All nine job sources are free.
+  Remotive, Remote OK, We Work Remotely, Jobicy, the startup job pages and Hacker News are cached for 6 hours, Himalayas for 12 hours (its data
   refreshes daily) and Arbeitnow and Jooble for 1 hour. Daily digests are sent a few seconds apart. If the main LLM is rate-limited,
   Alice retries, then uses the fallback provider.
 
@@ -112,8 +113,14 @@ Then fill in `.env`:
      default model is `qwen/qwen3-next-80b-a3b-instruct`; set `NVIDIA_MODEL` to use another.
 4. **Jooble key (optional, for Nigerian listings).** Request a free key at ng.jooble.org/api/about and
    put it in `JOOBLE_API_KEY`. Each Jooble country site has its own key. Without it, Alice uses
-   Remotive, Arbeitnow, Himalayas, Remote OK and We Work Remotely, which are mostly remote jobs.
+   the other sources, which are mostly remote jobs.
    Himalayas is searched with the user's country, so it favours remote roles open to Nigeria.
+   **Startup job pages:** `STARTUP_BOARDS` lists the startups whose own job pages Alice reads, as
+   `ats:board=Company`, comma-separated. `ats` is `greenhouse`, `lever` or `ashby`, and `board` is
+   the name in the company's job page address (job-boards.greenhouse.io/**gitlab**,
+   jobs.lever.co/**mistral**, jobs.ashbyhq.com/**supabase**). A starting list is built in; a name
+   that's wrong only logs a warning. At start-up the logs show "Job source check" with how many jobs
+   each source returned, so you can see which ones answered.
 5. **WhatsApp (optional).** See below.
 
 Run it:
@@ -193,7 +200,7 @@ Railway sets `PORT` for you.
 python -m unittest discover -s tests -v
 ```
 
-84 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+90 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
 Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
 ranking and type filtering, proposals, cold emails (website research, the writing rules, portfolio links, refused private addresses), the agent's actions and memory, practice sessions, daily
 scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), check-ins (timing, answers, one message a day), reset and retention,
@@ -215,6 +222,16 @@ Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
   Work Remotely listing and credits it. Those API terms also say the API may not be used to build a
   job search service. Alice uses the public RSS feed, not the API, but if you take Alice beyond the
   hackathon, check with We Work Remotely or remove `weworkremotely` from `JOB_SOURCES`.
+- **Jobicy terms.** Keep Jobicy as the source, link to its listing, don't present the jobs as your
+  own, and fetch at most once an hour. Alice links to each Jobicy listing, credits Jobicy and caches
+  for 6 hours. Remove `jobicy` from `JOB_SOURCES` to turn it off.
+- **Startup job pages.** Greenhouse, Lever and Ashby publish these job board APIs so companies can
+  show their own jobs anywhere. Alice links to each company's own job page and names the company as
+  the source. Remove `startups` from `JOB_SOURCES` to turn it off.
+- **Hacker News "Who is hiring".** Read through the free HN Search API by Algolia (no key, 10,000
+  requests an hour). Each top-level comment is one company's post; Alice reads the company, role and
+  place from its first line, links to the comment on Hacker News and credits it. Posts that don't
+  start with that line are skipped. Remove `hn` from `JOB_SOURCES` to turn it off.
 - **Scanned CVs.** Image-only PDFs have no text to read; Alice asks for a text PDF or Word file.
 - **Data.** Profiles and chat history live in the SQLite file. `reset confirm` deletes a user's data.
 

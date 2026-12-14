@@ -17,6 +17,15 @@ Sources:
 - We Work Remotely (RSS, no key): remote jobs. Terms: attribute links back to We Work
   Remotely and don't bypass its site when applying, so we link to its listing page.
   Cached 6 hours.
+- Jobicy (no key): remote jobs from the last 7 days. Terms: keep Jobicy as the source,
+  keep its listing link, don't present the jobs as our own, poll at most once an hour.
+  Cached 6 hours.
+- Startup job pages (no key): the public job board APIs of Greenhouse, Lever and Ashby,
+  one request per company in STARTUP_BOARDS. The link is the company's own job page,
+  which also suits cold emails. Cached 6 hours per company.
+- Hacker News "Who is hiring" (no key): the monthly thread, read through the free HN
+  Search API (hn.algolia.com). Each top-level comment is one company's post; the link
+  is that comment on Hacker News. Cached 6 hours.
 """
 from __future__ import annotations
 
@@ -26,6 +35,7 @@ import html
 import logging
 import re
 import time
+import asyncio
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -43,6 +53,10 @@ JOOBLE_TTL = 3600
 HIMALAYAS_TTL = 12 * 3600
 REMOTEOK_TTL = 6 * 3600
 WWR_TTL = 6 * 3600
+JOBICY_TTL = 6 * 3600
+BOARD_TTL = 6 * 3600
+HN_TTL = 6 * 3600
+HN_SOURCE = "Hacker News: Who is hiring"
 
 # Shown under every listing, so each source gets the visible credit and link back
 # its terms ask for.
@@ -53,7 +67,11 @@ SOURCE_LINKS = {
     "Himalayas": "https://himalayas.app",
     "Remote OK": "https://remoteok.com",
     "We Work Remotely": "https://weworkremotely.com",
+    "Jobicy": "https://jobicy.com",
+    HN_SOURCE: "https://news.ycombinator.com",
 }
+# Jobs from a company's own job page are credited to that company ("Supabase careers page").
+BOARD_SUFFIX = " careers page"
 
 
 @dataclass
@@ -92,6 +110,7 @@ class JobSearch:
     def __init__(self, client: httpx.AsyncClient | None = None):
         self._client = client or httpx.AsyncClient(timeout=30, headers={"User-Agent": "AliceCareerBot/0.1"})
         self._cache: dict[str, tuple[float, list[Job]]] = {}
+        self.status: dict[str, str] = {}  # last result per source, for the start-up check
 
     # ---- sources ------------------------------------------------------------
     async def _cached(self, key: str, ttl: float, fetch) -> list[Job]:
@@ -102,8 +121,10 @@ class JobSearch:
             jobs = await fetch()
         except Exception as e:  # network or format problems shouldn't break the bot
             log.warning("job source %s failed: %s", key, e)
+            self.status[key] = f"failed ({str(e)[:120]})"
             return hit[1] if hit else []
         self._cache[key] = (time.time(), jobs)
+        self.status[key] = f"{len(jobs)} jobs"
         return jobs
 
     async def remotive(self) -> list[Job]:
@@ -275,7 +296,156 @@ class JobSearch:
             return out
         return await self._cached("wwr", WWR_TTL, fetch)
 
-    # ---- search ---------------------------------------------------------------
+    async def jobicy(self) -> list[Job]:
+        async def fetch() -> list[Job]:
+            r = await self._client.get("https://jobicy.com/api/jobs", params={"count": 100})
+            r.raise_for_status()
+            out = []
+            for j in r.json().get("jobs", []):
+                kinds = j.get("jobType") or []
+                kinds = kinds if isinstance(kinds, list) else [kinds]
+                industry = j.get("jobIndustry") or []
+                industry = industry if isinstance(industry, list) else [industry]
+                out.append(Job(
+                    id=f"jobicy:{j.get('id')}",
+                    title=html.unescape(j.get("jobTitle") or ""),
+                    company=html.unescape(j.get("companyName") or ""),
+                    location=j.get("jobGeo") or "Anywhere",
+                    url=j.get("url") or "",  # Jobicy's own listing, as its terms ask
+                    source="Jobicy",
+                    job_type=", ".join(str(k) for k in kinds if k),
+                    salary=salary_text(j.get("salaryMin"), j.get("salaryMax"), j.get("salaryCurrency"), j.get("salaryPeriod")),
+                    posted=str(j.get("pubDate") or "")[:10],
+                    tags=[html.unescape(str(t)) for t in industry + [j.get("jobLevel")] if t],
+                    description=strip_html(j.get("jobDescription") or j.get("jobExcerpt") or "")[:3000],
+                    remote=True,
+                ))
+            return out
+        return await self._cached("jobicy", JOBICY_TTL, fetch)
+
+    async def startup_board(self, ats: str, slug: str, name: str) -> list[Job]:
+        """One company's public job board on Greenhouse, Lever or Ashby."""
+        fetchers = {"greenhouse": self._greenhouse, "lever": self._lever, "ashby": self._ashby}
+        if ats not in fetchers or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", slug):
+            return []
+        return await self._cached(f"{ats}:{slug}", BOARD_TTL, lambda: fetchers[ats](slug, name))
+
+    async def startup_boards(self) -> list[Job]:
+        results = await asyncio.gather(*(self.startup_board(a, s, n) for a, s, n in settings.startup_boards))
+        return [j for jobs in results for j in jobs]
+
+    async def _greenhouse(self, slug: str, name: str) -> list[Job]:
+        r = await self._client.get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs", params={"content": "true"})
+        r.raise_for_status()
+        out = []
+        for j in r.json().get("jobs", []):
+            place = ((j.get("location") or {}).get("name") or "").strip()
+            company = j.get("company_name") or name
+            out.append(Job(
+                id=f"greenhouse:{slug}:{j.get('id')}",
+                title=j.get("title", ""),
+                company=company,
+                location=place,
+                url=j.get("absolute_url") or "",
+                source=company + BOARD_SUFFIX,
+                posted=str(j.get("first_published") or j.get("updated_at") or "")[:10],
+                tags=[d.get("name", "") for d in (j.get("departments") or []) if isinstance(d, dict)],
+                # Greenhouse sends the description as escaped HTML.
+                description=strip_html(html.unescape(j.get("content") or ""))[:3000],
+                remote="remote" in place.lower(),
+            ))
+        return out
+
+    async def _lever(self, slug: str, name: str) -> list[Job]:
+        r = await self._client.get(f"https://api.lever.co/v0/postings/{slug}", params={"mode": "json"})
+        r.raise_for_status()
+        out = []
+        for j in r.json():
+            cats = j.get("categories") or {}
+            place = cats.get("location") or ", ".join(cats.get("allLocations") or [])
+            created = j.get("createdAt")
+            pay = j.get("salaryRange") or {}
+            out.append(Job(
+                id=f"lever:{slug}:{j.get('id')}",
+                title=j.get("text", ""),
+                company=name,
+                location=place,
+                url=j.get("hostedUrl") or "",
+                source=name + BOARD_SUFFIX,
+                job_type=cats.get("commitment") or "",
+                salary=salary_text(pay.get("min"), pay.get("max"), pay.get("currency"), pay.get("interval")) if pay else "",
+                posted=time.strftime("%Y-%m-%d", time.gmtime(created / 1000)) if isinstance(created, (int, float)) else "",
+                tags=[t for t in (cats.get("team"), cats.get("department")) if t],
+                description=(j.get("descriptionPlain") or "")[:3000],
+                remote=(j.get("workplaceType") or "").lower() == "remote" or "remote" in place.lower(),
+            ))
+        return out
+
+    async def _ashby(self, slug: str, name: str) -> list[Job]:
+        r = await self._client.get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
+                                   params={"includeCompensation": "true"})
+        r.raise_for_status()
+        kinds = {"FullTime": "Full time", "PartTime": "Part time", "Intern": "Internship",
+                 "Contract": "Contract", "Temporary": "Temporary"}
+        out = []
+        for j in r.json().get("jobs", []):
+            if j.get("isListed") is False:  # only reachable by direct link; the company keeps it off its board
+                continue
+            pay = j.get("compensation") or {}
+            out.append(Job(
+                id=f"ashby:{slug}:{j.get('id') or j.get('jobUrl')}",
+                title=j.get("title", ""),
+                company=name,
+                location=j.get("location") or "",
+                url=j.get("jobUrl") or "",
+                source=name + BOARD_SUFFIX,
+                job_type=kinds.get(j.get("employmentType") or "", j.get("employmentType") or ""),
+                salary=pay.get("compensationTierSummary") or pay.get("scrapeableCompensationSalarySummary") or "",
+                posted=str(j.get("publishedAt") or "")[:10],
+                tags=[t for t in (j.get("department"), j.get("team")) if t],
+                description=(j.get("descriptionPlain") or "")[:3000],
+                # Ashby counts Hybrid as remote; Alice treats only fully remote jobs as remote.
+                remote=(j.get("workplaceType") or "") == "Remote" or (j.get("isRemote") is True and not j.get("workplaceType")),
+            ))
+        return out
+
+    async def hn_hiring(self) -> list[Job]:
+        async def fetch() -> list[Job]:
+            base = "https://hn.algolia.com/api/v1/search_by_date"
+            r = await self._client.get(base, params={"tags": "story,author_whoishiring", "hitsPerPage": 10})
+            r.raise_for_status()
+            story = next((h for h in r.json().get("hits", [])
+                          if (h.get("title") or "").lower().startswith("ask hn: who is hiring")), None)
+            if not story:
+                return []
+            story_id = str(story.get("objectID"))
+            hits: list[dict[str, Any]] = []
+            for page in range(3):  # a month's thread with its replies can pass 1,000 comments
+                r = await self._client.get(base, params={"tags": f"comment,story_{story_id}",
+                                                         "hitsPerPage": 1000, "page": page})
+                r.raise_for_status()
+                data = r.json()
+                hits += data.get("hits", [])
+                if page + 1 >= int(data.get("nbPages") or 1):
+                    break
+            out = []
+            for c in hits:
+                if str(c.get("parent_id")) != story_id:  # replies to a post, not job posts
+                    continue
+                job = hn_post_to_job(c)
+                if job:
+                    out.append(job)
+            return out
+        return await self._cached("hn", HN_TTL, fetch)
+
+    async def check_sources(self) -> dict[str, str]:
+        """Fetch every source that needs no search words once, and say how each did (for the start-up log)."""
+        calls = {"remotive": self.remotive, "arbeitnow": self.arbeitnow, "remoteok": self.remoteok,
+                 "weworkremotely": self.weworkremotely, "jobicy": self.jobicy,
+                 "startups": self.startup_boards, "hn": self.hn_hiring}
+        await asyncio.gather(*(f() for name, f in calls.items() if name in settings.job_sources))
+        return dict(self.status)
+
     async def candidates(self, profile: dict[str, Any], query: str = "") -> list[Job]:
         terms = search_terms(profile, query)
         location = profile.get("location") or settings.default_location
@@ -293,6 +463,12 @@ class JobSearch:
             jobs += await self.remoteok()
         if "weworkremotely" in settings.job_sources:
             jobs += await self.weworkremotely()
+        if "jobicy" in settings.job_sources:
+            jobs += await self.jobicy()
+        if "startups" in settings.job_sources:
+            jobs += await self.startup_boards()
+        if "hn" in settings.job_sources:
+            jobs += await self.hn_hiring()
         jobs = dedupe([j for j in jobs if j.url.startswith("http") and is_fresh(j)])
         remote = remote_wanted(profile, query)
         if remote is not None:
@@ -304,6 +480,49 @@ class JobSearch:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+
+ROLE_WORDS = ("engineer", "developer", "designer", "manager", "analyst", "scientist", "intern", "lead",
+              "writer", "marketer", "marketing", "sales", "support", "product", "devops", "sre", "architect",
+              "researcher", "specialist", "consultant", "associate", "coordinator", "head of", "founding")
+WORKPLACE_WORDS = ("remote", "onsite", "on-site", "on site", "hybrid", "in office", "in-office")
+
+
+def hn_post_to_job(c: dict[str, Any]) -> Job | None:
+    """Turn a top-level "Who is hiring" comment into a Job.
+
+    Posts usually open with a line like "Acme | Backend Engineer | Remote (EU) | Full-time".
+    A post without that first line isn't a job post we can read, so it is skipped.
+    """
+    raw = c.get("comment_text") or ""
+    first = re.split(r"<p>|<br\s*/?>|\n", raw, maxsplit=1)[0]
+    first = strip_html(first)
+    parts = [p.strip() for p in first.split("|") if p.strip()]
+    if len(parts) < 2 or not c.get("objectID"):
+        return None
+    company = re.sub(r"\s*\(.*?\)\s*$", "", parts[0])[:80]
+    rest = parts[1:]
+    title = next((p for p in rest if any(w in p.lower() for w in ROLE_WORDS)), "")
+    places = [p for p in rest if any(w in p.lower() for w in WORKPLACE_WORDS)]
+    if not title:
+        title = next((p for p in rest if p not in places and not p.lower().startswith("http")), "")
+    if not title:
+        return None
+    low = first.lower()
+    remote = "remote" in low and not re.search(r"\bno remote\b|\bnot remote\b", low)
+    created = c.get("created_at_i")
+    return Job(
+        id=f"hn:{c.get('objectID')}",
+        title=title[:140],
+        company=company,
+        location=", ".join(places)[:140] or "See post",
+        url=f"https://news.ycombinator.com/item?id={int(c['objectID'])}",
+        source=HN_SOURCE,
+        job_type=next((p for p in rest if re.search(r"full[- ]?time|part[- ]?time|contract|intern", p, re.I)), ""),
+        posted=time.strftime("%Y-%m-%d", time.gmtime(created)) if isinstance(created, (int, float)) else "",
+        description=strip_html(raw)[:3000],
+        remote=remote,
+    )
 
 
 REMOTE_WORDS = ("remote", "work from home", "wfh", "anywhere")

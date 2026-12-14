@@ -206,9 +206,9 @@ h2.display.big { font-size: clamp(44px, 5.8vw, 84px); }
 .split.reverse > div:first-child { align-items: center; }
 
 .steps { margin-top: 38px; display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 480px; }
-.step { display: flex; gap: 16px; padding: 18px 20px; border-radius: 18px; border: 1px solid transparent; }
+.step { display: flex; gap: 16px; padding: 18px 20px; border-radius: 18px; border: 1px solid transparent; width: 100%; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .step strong { display: block; font-size: 17px; }
-.step span { color: var(--muted); font-size: 15px; }
+.step-text > span { display: block; color: var(--muted); font-size: 15px; }
 .step:not(.active) strong { color: var(--ink-2); }
 .step.active { background: #fff; border: 1.5px solid var(--line-green); box-shadow: var(--shadow); }
 .step-ic, .feat-ic { width: 42px; height: 42px; border-radius: 12px; background: var(--chip); color: var(--ink); display: grid; place-items: center; flex: none; }
@@ -373,3 +373,138 @@ details[open] .faq-ic::after { transform: translate(-50%, -50%) rotate(0deg); }
   .final { padding: 90px 0; }
   .footer-row { flex-direction: column; align-items: flex-start; }
 }
+
+
+/* ------------------------------------------------------------------ Interaction */
+/* Every button, link and tab answers hover, press and keyboard focus. */
+a, button, summary, .stage, .step { -webkit-tap-highlight-color: transparent; }
+:where(a, button, summary, [tabindex="0"]):focus-visible { outline: 3px solid #7fd166; outline-offset: 3px; border-radius: 12px; }
+.btn:focus-visible, .nav-cta:focus-visible { border-radius: 999px; }
+.btn { will-change: transform; }
+.btn-primary:hover { box-shadow: 0 18px 36px -14px rgba(92,191,77,.95); filter: saturate(1.08); }
+.btn-light:hover { box-shadow: var(--shadow); border-color: var(--line-green); }
+.btn:active { transform: translateY(0) scale(.97); }
+.btn.is-soon { cursor: not-allowed; }
+.btn.is-soon:active { transform: none; }
+.btn.nudge { animation: nudge .45s ease; }
+.btn.nudge .soon-tag { background: var(--bubble); color: var(--ink); }
+.nav-cta { transition: background-color .2s ease, transform .15s ease, box-shadow .2s ease; }
+.nav-cta:hover { background: #e2f3d4; box-shadow: var(--shadow-sm); }
+.nav-cta:active { transform: scale(.96); }
+.nav-links a { position: relative; transition: color .2s ease; }
+.nav-links a:hover, .nav-links a.is-active { color: var(--ink); }
+.nav { transition: box-shadow .3s ease, background-color .3s ease; }
+.nav-wrap.scrolled .nav { background: rgba(255,255,255,.95); box-shadow: 0 12px 30px -18px rgba(22,58,35,.35); }
+.brand-dot { transition: transform .3s ease; }
+.brand:hover .brand-dot { transform: scale(1.25); }
+.nav-toggle { transition: transform .15s ease, background-color .2s ease; }
+.nav-toggle:active { transform: scale(.92); }
+
+.step { transition: background-color .25s ease, border-color .25s ease, box-shadow .25s ease, transform .2s ease; }
+.step:not(.active):hover { background: rgba(255,255,255,.65); border-color: var(--line); transform: translateX(4px); }
+.step:active { transform: scale(.99); }
+.step-ic { transition: background .25s ease, transform .25s ease; }
+.step:hover .step-ic { transform: rotate(-6deg) scale(1.05); }
+.step.active .step-progress { display: block; }
+.step { position: relative; overflow: hidden; }
+.step-progress { display: none; position: absolute; left: 20px; right: 20px; bottom: 8px; height: 3px; border-radius: 3px; background: #edf2ea; overflow: hidden; }
+.step-progress::after { content: ""; position: absolute; inset: 0; transform-origin: left; transform: scaleX(0); background: linear-gradient(90deg, var(--green-1), var(--green-2)); }
+
+.scenes { display: grid; }
+.scene { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 8px; visibility: hidden; opacity: 0; transition: opacity .35s ease, visibility 0s linear .35s; }
+.scene.on { visibility: visible; opacity: 1; transition: opacity .35s ease; }
+.scene .msg.in { align-self: flex-start; }
+.scene .msg.out { align-self: flex-end; }
+
+.stage { cursor: pointer; outline: none; }
+.stage-card { transition: transform .3s ease, box-shadow .3s ease, border-color .3s ease; }
+.stage:hover .stage-card, .stage:focus-visible .stage-card { transform: translateY(-6px); box-shadow: 0 28px 60px -30px rgba(22,58,35,.45); }
+.stage:focus-visible .stage-card { border-color: var(--line-green); }
+.node, .stage-label, .stage-card, .feat-ic { transition: background .3s ease, box-shadow .3s ease, color .3s ease, border-color .3s ease, transform .3s ease; }
+.stage:hover .node { transform: scale(1.08); }
+.feat .feat-ic { transition: transform .25s ease; }
+.feat:hover .feat-ic { transform: translateY(-2px) rotate(-5deg); }
+
+.float-card, .card.side-card .note { transition: transform .3s ease, box-shadow .3s ease; }
+.float-card:hover { box-shadow: 0 26px 50px -24px rgba(22,58,35,.4); }
+.mini-btn { cursor: pointer; transition: transform .15s ease, box-shadow .2s ease; }
+.mini-btn:hover { box-shadow: 0 10px 20px -10px rgba(92,191,77,.9); }
+.mini-btn:hover .ic { transform: translateX(3px); }
+.mini-btn .ic { transition: transform .2s ease; }
+.mini-btn:active { transform: scale(.96); }
+.pills li, .trust-list li, .badge { transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
+.pills li:hover, .trust-list li:hover, .badge:hover { transform: translateY(-3px); box-shadow: var(--shadow-sm); }
+.diff-arrow { transition: transform .3s ease; }
+.diff-row:hover .diff-arrow { transform: translateX(6px) scale(1.05); }
+.faq-list details { transition: border-color .25s ease, box-shadow .25s ease; }
+.faq-list details:hover { border-color: var(--line-green); box-shadow: var(--shadow-sm); }
+.faq-list summary:active { opacity: .8; }
+.footer-links a, .footer a { transition: color .2s ease; }
+.notif { transition: transform .2s ease; }
+.notif:hover { transform: scale(1.02); }
+
+/* ----------------------------------------------------------------------- Motion */
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+
+  /* Sections rise in as they scroll into view (only when the script runs). */
+  .js .reveal { opacity: 0; transform: translateY(24px); transition: opacity .7s cubic-bezier(.2,.7,.2,1), transform .7s cubic-bezier(.2,.7,.2,1); transition-delay: var(--d, 0s); }
+  .js .reveal.in { opacity: 1; transform: none; }
+
+  /* Chat bubbles pop in one by one, like a real conversation. */
+  .js .phone .chat > .msg, .js .scene.on .msg, .js .phone .typing { opacity: 0; }
+  .js .phone.in .chat > .msg, .js .phone.in .scene.on .msg, .js .phone.in .typing { animation: pop .45s cubic-bezier(.2,.8,.2,1.2) both; }
+  .js .phone.in .chat > .msg:nth-of-type(2), .js .phone.in .scene.on .msg:nth-child(1) { animation-delay: .15s; }
+  .js .phone.in .chat > .msg:nth-of-type(3), .js .phone.in .scene.on .msg:nth-child(2) { animation-delay: .7s; }
+  .js .phone.in .chat > .msg:nth-of-type(4), .js .phone.in .scene.on .msg:nth-child(3) { animation-delay: 1.25s; }
+  .js .phone.in .chat > .msg:nth-of-type(5) { animation-delay: 1.8s; }
+  .js .phone.in .typing { animation-delay: 2.35s; }
+
+  /* Morning notifications drop onto the lock screen. */
+  .js .lock .notif { opacity: 0; }
+  .js .lock.in .notif { animation: drop .55s cubic-bezier(.2,.8,.2,1) both; }
+  .js .lock.in .notif:nth-of-type(1) { animation-delay: .3s; }
+  .js .lock.in .notif:nth-of-type(2) { animation-delay: .9s; }
+  .js .lock.in .notif:nth-of-type(3) { animation-delay: 1.5s; }
+
+  /* Feedback bars fill once they're seen. */
+  .js .meter i::after { transform: scaleX(0); transform-origin: left; transition: transform 1.1s cubic-bezier(.2,.7,.2,1); }
+  .js .in .meter i::after, .js .meter.in i::after { transform: scaleX(1); }
+  .js .meter:nth-of-type(2) i::after { transition-delay: .2s; }
+  .js .meter:nth-of-type(3) i::after { transition-delay: .4s; }
+
+  /* Gentle float on the cards around the phones. */
+  .float-card, .hero-stage .side-card { animation: bob 6s ease-in-out infinite; }
+  .float-card.match, .hero-stage .side-card:last-child { animation-delay: -3s; }
+  .float-card.feedback { animation-delay: -1.5s; }
+  .float-card:hover { animation-play-state: paused; }
+
+  /* The current stage of the journey breathes. */
+  .stage.current .node { animation: pulse 2.4s ease-in-out infinite; }
+  .timeline::before { transform-origin: left; }
+  .js .timeline.reveal::before { transform: scaleX(0); transition: transform 1.2s cubic-bezier(.2,.7,.2,1) .2s; }
+  .js .timeline.reveal.in::before { transform: scaleX(1); }
+
+  .js .diff-word.struck { background: linear-gradient(currentColor, currentColor) 0 55% / 0 3px no-repeat; text-decoration: none; transition: background-size .8s ease .5s; }
+  .js .diff-row.in .diff-word.struck { background-size: 100% 3px; }
+  .diff-arrow { animation: nudgeRight 2.6s ease-in-out infinite; }
+
+  .step.active .step-progress::after { animation: fill var(--step-time, 5s) linear forwards; }
+  .steps.paused .step-progress::after { animation: none; transform: scaleX(0); }
+
+  .faq-list details[open] p { animation: drop .35s ease both; }
+  .nav.open .nav-links { animation: drop .3s ease both; }
+  .soon-tag { transition: background .2s ease; }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 860px) {
+  .js .timeline.reveal::before { transform: scaleY(0); transform-origin: top; }
+  .js .timeline.reveal.in::before { transform: scaleY(1); }
+}
+
+@keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes drop { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: none; } }
+@keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 6px rgba(146,220,116,.25), 0 10px 24px -8px rgba(108,203,90,.8); } 50% { box-shadow: 0 0 0 12px rgba(146,220,116,.12), 0 10px 24px -8px rgba(108,203,90,.8); } }
+@keyframes nudge { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-6px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(3px); } }
+@keyframes nudgeRight { 0%, 70%, 100% { transform: translateX(0); } 80% { transform: translateX(6px); } 90% { transform: translateX(0); } }
+@keyframes fill { to { transform: scaleX(1); } }

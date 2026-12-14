@@ -9,6 +9,7 @@
   <meta property="og:description" content="Your AI career agent on WhatsApp and Telegram. Say hi, tell it what you can do, and get real matches with links.">
   <meta name="theme-color" content="#f4f7f0">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <script>document.documentElement.classList.add("js");setTimeout(function(){if(!window.aliceReady)document.documentElement.classList.remove("js");},2500);</script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -151,20 +152,23 @@
             <span class="soft">You say it plainly.</span>
             <span class="deep"><em>Alice does the rest.</em></span>
           </h2>
-          <ol class="steps">
-            <li class="step">
+          <div class="steps" role="tablist" aria-label="How Alice works">
+            <button class="step" type="button" role="tab" id="step-0" aria-controls="how-chat" aria-selected="false" data-step="0">
               <span class="step-ic"><svg class="ic"><use href="#i-message"/></svg></span>
-              <div><strong>1. Say hi, tell it what you can do</strong><span>Type the way you talk. Pidgin, short notes, all fine.</span></div>
-            </li>
-            <li class="step active">
+              <span class="step-text"><strong>1. Say hi, tell it what you can do</strong><span>Type the way you talk. Pidgin, short notes, all fine.</span></span>
+              <span class="step-progress" aria-hidden="true"></span>
+            </button>
+            <button class="step active" type="button" role="tab" id="step-1" aria-controls="how-chat" aria-selected="true" data-step="1">
               <span class="step-ic"><svg class="ic"><use href="#i-user"/></svg></span>
-              <div><strong>2. Alice builds your profile</strong><span>It turns your notes into a clean profile it remembers.</span></div>
-            </li>
-            <li class="step">
+              <span class="step-text"><strong>2. Alice builds your profile</strong><span>It turns your notes into a clean profile it remembers.</span></span>
+              <span class="step-progress" aria-hidden="true"></span>
+            </button>
+            <button class="step" type="button" role="tab" id="step-2" aria-controls="how-chat" aria-selected="false" data-step="2">
               <span class="step-ic"><svg class="ic"><use href="#i-search"/></svg></span>
-              <div><strong>3. Get matches and proposals</strong><span>Ask for jobs anytime. Reply with a number to get a tailored proposal.</span></div>
-            </li>
-          </ol>
+              <span class="step-text"><strong>3. Get matches and proposals</strong><span>Ask for jobs anytime. Reply with a number to get a tailored proposal.</span></span>
+              <span class="step-progress" aria-hidden="true"></span>
+            </button>
+          </div>
         </div>
 
         <div class="phone-col">
@@ -177,9 +181,23 @@
                   <span class="avatar"></span>
                   <span><span class="chat-name">Alice</span><span class="chat-status">online</span></span>
                 </div>
-                <div class="msg out">hi alice, i just finished a 6-month ui/ux course. i know figma and small webflow. i dey ilorin<span class="time">10:02</span></div>
-                <div class="msg in outlined">Love it! Here's your profile ✦<br><br>Amina A. · Product Designer · Ilorin<br>Figma · Webflow · Prototyping<br>Open to remote roles<span class="time">10:02</span></div>
-                <div class="msg out">find me work<span class="time">10:03</span></div>
+                <div class="scenes" id="how-chat" role="tabpanel" aria-live="polite">
+                  <div class="scene" data-scene="0" aria-labelledby="step-0">
+                    <div class="msg out">hi alice, i just finished a 6-month ui/ux course. i know figma and small webflow. i dey ilorin<span class="time">10:01</span></div>
+                    <div class="msg in">Welcome, Amina! Congrats on the course ✦<br>What kind of work do you want, and is remote okay?<span class="time">10:01</span></div>
+                    <div class="msg out">product design. remote is fine<span class="time">10:02</span></div>
+                  </div>
+                  <div class="scene on" data-scene="1" aria-labelledby="step-1">
+                    <div class="msg out">hi alice, i just finished a 6-month ui/ux course. i know figma and small webflow. i dey ilorin<span class="time">10:02</span></div>
+                    <div class="msg in outlined">Love it! Here's your profile ✦<br><br>Amina A. · Product Designer · Ilorin<br>Figma · Webflow · Prototyping<br>Open to remote roles<span class="time">10:02</span></div>
+                    <div class="msg out">find me work<span class="time">10:03</span></div>
+                  </div>
+                  <div class="scene" data-scene="2" aria-labelledby="step-2">
+                    <div class="msg in">3 new matches for you:<br>1 · Junior Product Designer · Remote<br>2 · Figma freelancer · Lagos<br>3 · Webflow build · 2 weeks<span class="time">10:03</span></div>
+                    <div class="msg out">1<span class="time">10:04</span></div>
+                    <div class="msg in outlined">Your proposal for job 1 is ready ✦<br>Tailored to the brief and your Figma work, with the apply link.<span class="time">10:04</span></div>
+                  </div>
+                </div>
                 <div class="chat-input"><span>Message</span><span class="send"><svg class="ic"><use href="#i-arrow-right"/></svg></span></div>
               </div>
             </div>
@@ -202,7 +220,7 @@
           <span class="deep"><em>after you apply.</em></span>
         </h2>
         <ol class="timeline">
-          <li class="stage">
+          <li class="stage" tabindex="0">
             <span class="node">1</span>
             <span class="stage-label">Before</span>
             <h3>Get ready to be found</h3>
@@ -212,7 +230,7 @@
               <div class="feat"><span class="feat-ic"><svg class="ic"><use href="#i-pencil"/></svg></span><div><strong>Builds your profile</strong><span>A clean bio you can paste anywhere.</span></div></div>
             </div>
           </li>
-          <li class="stage current">
+          <li class="stage current" tabindex="0">
             <span class="node">2</span>
             <span class="stage-label">During</span>
             <h3>Apply with confidence</h3>
@@ -222,7 +240,7 @@
               <div class="feat"><span class="feat-ic solid"><svg class="ic"><use href="#i-file"/></svg></span><div><strong>Writes proposals</strong><span>Tailored to each brief, in your voice.</span></div></div>
             </div>
           </li>
-          <li class="stage">
+          <li class="stage" tabindex="0">
             <span class="node">3</span>
             <span class="stage-label">After</span>
             <h3>Show up prepared</h3>

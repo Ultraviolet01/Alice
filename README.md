@@ -9,6 +9,7 @@ them practise interviews and client calls.
 Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free tiers.
 
 **Try it on Telegram:** [@aliceins_bot](https://t.me/aliceins_bot). Say hi, or send your CV.
+**Website:** https://alice-three-gamma.vercel.app
 
 ## What Alice does
 
@@ -220,7 +221,8 @@ Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
 ## Landing page
 
 The `web/` folder is a static landing page for Alice (desktop and mobile), built from the Figma design.
-Plain HTML, CSS and JavaScript, no build step.
+Plain HTML, CSS and JavaScript, no build step. Live at https://alice-three-gamma.vercel.app (Vercel
+project `alice`, root directory `web`; every push to main redeploys it).
 
 1. Put the bot's details in `web/config.js`: the Telegram bot username (without the @) and the
    WhatsApp number in international format, digits only. Until they are set, the chat buttons say

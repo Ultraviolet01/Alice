@@ -23,10 +23,17 @@ logging.getLogger("httpx").setLevel(logging.WARNING)  # don't log URLs that cont
 log = logging.getLogger("alice")
 
 
+async def log_ai_check(llm: LLM) -> None:
+    for host, model, ok, reason in await llm.check():
+        (log.info if ok else log.warning)("AI check: %s (%s): %s", host, model, "OK" if ok else reason)
+
+
 async def main(mode: str) -> None:
     llm = LLM()
     if not llm.available:
         log.warning("No LLM key set (LLM_API_KEY). Alice will fail on AI replies until you add one.")
+    else:
+        asyncio.create_task(log_ai_check(llm))  # in the background, so the bot starts straight away
     alice = Alice(DB(settings.db_path), llm, JobSearch())
     senders = {}
     jobs = []

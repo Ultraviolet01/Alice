@@ -1304,6 +1304,21 @@ class ProviderChainTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(settings, "llm_nvidia", nvidia):
             self.assertEqual(settings.llm_chain, [main, nvidia])  # Z.ai has no key, so it's skipped
 
+    async def test_check_reports_each_service(self):
+        def handler(request):
+            if request.url.host == "api.z.ai":
+                return httpx.Response(401, json={"error": {"message": "Invalid API key"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+        llm = LLM(providers=self.providers())
+        await llm._client.aclose()
+        llm._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        results = await llm.check()
+        await llm.aclose()
+        self.assertEqual([r[2] for r in results], [True, True, False, True])
+        self.assertEqual(results[2][3], "HTTP 401 (Invalid API key)")
+        self.assertNotIn("key", " ".join(r[0] for r in results))
+
     def test_defaults_for_zai_and_nvidia(self):
         from alice.config import Settings
 

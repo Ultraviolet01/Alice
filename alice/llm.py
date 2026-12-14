@@ -85,6 +85,19 @@ class LLM:
         r.raise_for_status()
         return (r.json()["choices"][0]["message"]["content"] or "").strip()
 
+    async def check(self) -> list[tuple[str, str, bool, str]]:
+        """Send each AI service a tiny request: (host, model, ok, reason). Used at start-up so the
+        logs show which keys work. Keys never appear in the result."""
+        results = []
+        for p in self.providers:
+            host = re.sub(r"^https?://([^/]+).*$", r"\1", p.base_url)
+            try:
+                await self._call(p, [{"role": "user", "content": "Reply with the word OK."}], 0, 5, False)
+                results.append((host, p.model, True, "works"))
+            except Exception as e:  # noqa: BLE001 - report every kind of failure
+                results.append((host, p.model, False, _short(e)))
+        return results
+
     async def chat_json(self, messages: list[dict[str, str]], **kw: Any) -> dict[str, Any]:
         text = await self.chat(messages, json_mode=True, **kw)
         return parse_json(text)

@@ -28,15 +28,35 @@ Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free ti
 
 ## How it works
 
+```mermaid
+flowchart LR
+    subgraph Chat["Chat apps"]
+        TG["Telegram<br/>(polling)"]
+        WA["WhatsApp<br/>(webhook)"]
+    end
+
+    subgraph Alice["Alice service (Railway)"]
+        CORE["core.py: the agent<br/>routing, profile, proposals,<br/>cold emails, practice"]
+        SCH["scheduler.py<br/>daily digests and check-ins"]
+        TOOLS["resume.py (CV reader)<br/>research.py (startup sites)<br/>writing.py (no made-up links)"]
+        DB[("SQLite<br/>profile, chat history,<br/>jobs already shown")]
+    end
+
+    subgraph Ext["External services"]
+        LLM["LLM: Groq with fallbacks<br/>(any OpenAI-compatible API)"]
+        JOBS["Job sources: Remotive, Arbeitnow,<br/>Himalayas, Remote OK, We Work Remotely,<br/>Jobicy, Jooble, Greenhouse, Lever,<br/>Ashby, Hacker News"]
+    end
+
+    Chat <-->|messages| CORE
+    SCH -->|"daily updates<br/>(WhatsApp: inside the 24h window)"| Chat
+    SCH --> CORE
+    CORE <--> DB
+    CORE --> TOOLS
+    CORE <--> LLM
+    CORE --> JOBS
 ```
-Telegram (polling) ─┐                ┌─ LLM (Groq free tier, any OpenAI-compatible API, with backups)
-                    ├─> alice/core.py┼─ Job feeds: Remotive, Arbeitnow, Himalayas, Remote OK,
-                    │   (the agent)  │  We Work Remotely, Jobicy, Jooble (Nigeria), startup job
-                    │                │  pages (Greenhouse, Lever, Ashby), Hacker News "Who is hiring"
-WhatsApp (webhook) ─┘                ├─ CV reader: PDF and Word
-                                     └─ SQLite memory: profile, chat history, jobs already shown
-                    scheduler.py ──> daily digests at each user's chosen time, and check-ins
-```
+
+
 
 - **The agent loop.** Free-text messages go to the LLM with the user's profile, recent chat and last
   job list. It answers with JSON: a reply, facts to remember, and an action (find jobs, write a
@@ -224,6 +244,25 @@ ranking and type filtering, proposals, cold emails (website research, the writin
 scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), check-ins (timing, answers, one message a day), reset and retention,
 Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
 
+## Roadmap
+
+**Now (live)**
+- Telegram bot with profile memory, job search, proposals, cold emails, daily updates and practice.
+- WhatsApp channel built and connected to Railway (see [WhatsApp status](#whatsapp-status)).
+
+**Next**
+- Get WhatsApp open to the public: Meta account review, business verification on an own domain, a
+  permanent System User token and a registered phone number.
+- Paid WhatsApp templates so daily updates can reach users outside the 24-hour window.
+- A standalone privacy policy page on the website.
+
+**Later**
+- More job sources for Africa and local on-site work.
+- Save and track applications with reminders to follow up.
+- Interview practice with a score history, and CV feedback against a specific job.
+- More languages.
+- Other chat apps if people ask for them.
+
 ## Notes
 
 - **Remotive terms.** Remotive asks apps to link back to each listing, name Remotive as the source,
@@ -252,40 +291,3 @@ Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
   start with that line are skipped. Remove `hn` from `JOB_SOURCES` to turn it off.
 - **Scanned CVs.** Image-only PDFs have no text to read; Alice asks for a text PDF or Word file.
 - **Data.** Profiles and chat history live in the SQLite file. `reset confirm` deletes a user's data.
-
-## Landing page
-
-The `web/` folder is a static landing page for Alice (desktop and mobile), built from the Figma design.
-Plain HTML, CSS and JavaScript, no build step. Live at https://alice-three-gamma.vercel.app (Vercel
-project `alice`, root directory `web`; every push to main redeploys it).
-
-1. Put the bot's details in `web/config.js`: the Telegram bot username (without the @) and the
-   WhatsApp number in international format, digits only. Until they are set, the chat buttons say
-   "Coming soon" and the QR code stays hidden, so nobody is sent to the wrong account.
-2. Deploy on Vercel or Netlify: import the GitHub repo, set the root (base) directory to `web`,
-   leave the build command empty and the output directory as `.` (Vercel) or `web` (Netlify).
-3. To look at it locally: `python3 -m http.server -d web 8000`, then open http://localhost:8000.
-
-The QR code is drawn in the browser by [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator)
-(MIT), kept in `web/vendor/`. Fonts are Instrument Serif and Inter from Google Fonts.
-
-## Project layout
-
-```
-alice/
-  core.py           the agent: routing, onboarding, profile, proposals, cold emails, practice, daily digest, check-ins
-  prompts.py        all prompts
-  opportunities.py  job APIs, keyword scoring, LLM ranking, formatting
-  research.py       reads a startup's own website before a cold email (safe fetching)
-  writing.py        writing rules checked in code: no Nigeria, no dashes, no made-up links, portfolio
-  resume.py         PDF / Word CV text extraction
-  llm.py            OpenAI-compatible client with retries and fallback
-  scheduler.py      daily updates
-  db.py             SQLite storage
-  config.py         settings from .env
-  channels/         telegram_bot.py, whatsapp.py
-main.py             run the bot
-cli.py              chat in the terminal
-tests/              offline tests
-web/                landing page (static site)
-```

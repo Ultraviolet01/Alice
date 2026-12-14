@@ -145,6 +145,23 @@ WhatsApp only allows free messages within 24 hours of the user's last message. A
 that window needs a paid template, so Alice skips those and tells WhatsApp users to reply once a day.
 Telegram has no such limit, so it is the main channel for daily updates.
 
+### WhatsApp status
+
+The WhatsApp channel is built and connected, but it is **not open to the public yet**. Telegram is
+the live channel.
+
+- **Working:** Alice runs on Railway with a public `/webhook`. Meta's verification call and a signed
+  test message from the Meta dashboard both reached Alice and were accepted (HTTP 200).
+- **Blocked:** Meta locked the WhatsApp Business account (error 131031, "Business Account
+  locked"), so no message can be sent or received through it, including Meta's own "Hello World"
+  test. This comes from Meta, not from Alice's code.
+- **Needed to unlock it:** Meta business verification. It needs a website on a domain the business
+  owns (Meta rejects free `*.vercel.app` addresses) and a document that matches the business name and
+  address. Until then, WhatsApp stays off for users.
+- **Once it is unlocked:** nothing in the code changes. Create a permanent System User token for
+  `WHATSAPP_TOKEN` (the temporary one expires in 24 hours), register a real phone number, set
+  `WHATSAPP_PHONE_NUMBER_ID` to it, and message that number.
+
 ## Deploy on Railway
 
 Railway builds the repo's `Dockerfile` and runs Alice as one always-on service, with the SQLite

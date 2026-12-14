@@ -104,7 +104,7 @@
   // Scroll reveal: headings, text, cards and phones rise in as they come into view.
   var revealSel = [
     ".eyebrow", ".display", ".lead", ".body-copy", ".cta-row", ".hero-stage > *", ".diff-row", ".pills",
-    ".steps", ".timeline", ".stage", ".daily .feat", ".practice .feat", ".trust-list", ".faq-list details", ".footer-row"
+    ".steps", ".timeline", ".stage", ".daily .feat", ".practice .feat", ".trust-list", ".faq-list details"
   ].join(",");
   var watched = [].slice.call(document.querySelectorAll(revealSel));
   watched.forEach(function (el) {

@@ -300,6 +300,12 @@ details[open] .faq-ic::after { transform: translate(-50%, -50%) rotate(0deg); }
 .footer-links a { text-decoration: none; }
 .footer-links a:hover { color: var(--ink); }
 
+/* Narrower laptops: keep the feedback card clear of the practice text */
+@media (max-width: 1320px) {
+  .practice .split.reverse > .phone-col { align-items: flex-start; }
+  .float-card.feedback { right: -150px; }
+}
+
 /* Tablet */
 @media (max-width: 1080px) {
   .float-card.saved { left: -40px; }
@@ -337,6 +343,7 @@ details[open] .faq-ic::after { transform: translate(-50%, -50%) rotate(0deg); }
 
   .band, .daily, .journey { padding: 80px 0; }
   .split { grid-template-columns: 1fr; gap: 48px; }
+  .practice .split.reverse > .phone-col { align-items: center; }
   .split.reverse > div:first-child { order: 2; }
   .steps { margin-top: 28px; }
   .step { background: #fff; border-color: var(--line); }

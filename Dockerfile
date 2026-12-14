@@ -1,4 +1,4 @@
-# Alice on Fly.io (or any Docker host). The landing page in web/ is deployed separately.
+# Alice on Railway (or any Docker host). The landing page in web/ is deployed separately.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

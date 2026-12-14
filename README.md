@@ -106,7 +106,7 @@ Then fill in `.env`:
    - **Z.ai:** a key from [z.ai](https://z.ai) in `ZAI_API_KEY`. The default model is the free
      `glm-4.7-flash`; set `ZAI_MODEL` to use another, such as the paid `glm-5.3-flash`.
    - **NVIDIA:** a key from [build.nvidia.com](https://build.nvidia.com) in `NVIDIA_API_KEY`. The
-     default model is `meta/llama-3.3-70b-instruct`; set `NVIDIA_MODEL` to use another.
+     default model is `qwen/qwen3-next-80b-a3b-instruct`; set `NVIDIA_MODEL` to use another.
 4. **Jooble key (optional, for Nigerian listings).** Request a free key at ng.jooble.org/api/about and
    put it in `JOOBLE_API_KEY`. Each Jooble country site has its own key. Without it, Alice uses
    Remotive, Arbeitnow, Himalayas, Remote OK and We Work Remotely, which are mostly remote jobs.

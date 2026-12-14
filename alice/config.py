@@ -65,7 +65,7 @@ class Settings:
     llm_nvidia: LLMProvider = field(default_factory=lambda: LLMProvider(
         base_url=_env("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
         api_key=_env("NVIDIA_API_KEY"),
-        model=_env("NVIDIA_MODEL", "meta/llama-3.3-70b-instruct"),
+        model=_env("NVIDIA_MODEL", "qwen/qwen3-next-80b-a3b-instruct"),
     ))
 
     @property

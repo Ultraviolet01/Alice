@@ -17,6 +17,7 @@ Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free ti
 | Opportunity search | `find` or `find data analyst internship`. Real listings from job APIs, ranked for the user, each with why it fits and the apply link. |
 | Custom proposals | `proposal 2` writes one for job 2 from the last search. `proposal` then paste any job or gig description. |
 | Daily updates | `daily 08:00` (or `daily 7:30pm`), `daily off`, `timezone Africa/Lagos`. Only new jobs are sent; nothing repeats. |
+| Check-ins | The day after Alice sends jobs, it asks whether the user applied (`applied 1 3` or `none`). A few hours after a proposal or practice session, it asks how it went. `applied` lists what they've applied to. |
 | Conversation practice | `practice interview`, `practice client`, `practice salary`, `practice networking`. One coaching tip per turn, then a score and feedback on `end`. |
 | Free chat | Ask anything about careers. Alice decides when to search, write a proposal, start practice or set a schedule. |
 | Privacy | `privacy` explains what Alice keeps and who processes it. `reset` or `forget me` deletes everything. |
@@ -29,7 +30,7 @@ Telegram (polling) ─┐                ┌─ LLM (Groq free tier, any OpenAI-
                     │   (the agent)  │  We Work Remotely, Jooble (Nigeria)
 WhatsApp (webhook) ─┘                ├─ CV reader: PDF and Word
                                      └─ SQLite memory: profile, chat history, jobs already shown
-                    scheduler.py ──> daily digests at each user's chosen time
+                    scheduler.py ──> daily digests at each user's chosen time, and check-ins
 ```
 
 - **The agent loop.** Free-text messages go to the LLM with the user's profile, recent chat and last
@@ -43,6 +44,14 @@ WhatsApp (webhook) ─┘                ├─ CV reader: PDF and Word
   part-time, full-time) come first, and every list reminds users that listings come from public job
   boards, aren't verified, and that they should never pay to apply. The same role posted on two
   boards is shown once, and every listing names its source with a link to that board.
+- **Check-ins.** Alice follows up on two things: the last job list it sent ("did you apply to any
+  of yesterday's jobs?", asked the next morning) and the last thing it did for the user (a proposal
+  or a practice session, asked 4 hours later). It only checks in between 09:00 and 21:00 in the
+  user's time zone (later than that moves to 09:00 the next morning), at most once a day, never
+  within 30 minutes of the user's last message, and both questions go in one message. Users with
+  daily updates get the question inside the update instead of a second message. On WhatsApp, where
+  Alice can't message first after 24 hours, it asks when the user next writes. Answers are recorded
+  as applications; an unanswered follow-up is dropped after 3 days. These messages need no LLM call.
 - **Free-tier friendly.** About 1 to 2 LLM calls per action. All six job sources are free.
   Remotive, Remote OK and We Work Remotely are cached for 6 hours, Himalayas for 12 hours (its data
   refreshes daily) and Arbeitnow and Jooble for 1 hour. Daily digests are sent a few seconds apart. If the main LLM is rate-limited,
@@ -127,10 +136,10 @@ Telegram has no such limit, so it is the main channel for daily updates.
 python -m unittest discover -s tests -v
 ```
 
-43 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+57 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
 Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
 ranking and type filtering, proposals, the agent's actions and memory, practice sessions, daily
-scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), reset and retention,
+scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), check-ins (timing, answers, one message a day), reset and retention,
 Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
 
 ## Notes

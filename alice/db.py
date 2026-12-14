@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS users (
     last_inbound_at REAL,               -- unix time of the user's last message (WhatsApp 24h window)
     last_results TEXT NOT NULL DEFAULT '[]', -- JSON list of the last jobs shown, for "proposal 2"
     practice TEXT NOT NULL DEFAULT '{}',     -- JSON: current practice session
+    followups TEXT NOT NULL DEFAULT '{}',    -- JSON: what Alice will check in about, and what it asked
+    last_checkin_date TEXT,             -- YYYY-MM-DD (user's timezone) of the last check-in question
     created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -40,13 +42,29 @@ CREATE TABLE IF NOT EXISTS seen_jobs (
 );
 -- Incoming WhatsApp message ids, so a webhook Meta delivers again (even after a
 -- restart) is answered once. Pruned after a week, when Meta stops retrying.
+-- Jobs the user told Alice they applied to.
+CREATE TABLE IF NOT EXISTS applications (
+    user_key TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    company TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    applied_at REAL NOT NULL,
+    PRIMARY KEY (user_key, job_id)
+);
 CREATE TABLE IF NOT EXISTS processed_messages (
     message_id TEXT PRIMARY KEY,
     seen_at REAL NOT NULL
 );
 """
 
-JSON_FIELDS = {"profile", "last_results", "practice"}
+JSON_FIELDS = {"profile", "last_results", "practice", "followups"}
+
+# Columns added after the first release: added to an existing database on start-up.
+NEW_USER_COLUMNS = {
+    "followups": "TEXT NOT NULL DEFAULT '{}'",
+    "last_checkin_date": "TEXT",
+}
 
 
 class DB:
@@ -56,6 +74,10 @@ class DB:
         self._lock = threading.Lock()
         with self._lock:
             self._conn.executescript(SCHEMA)
+            have = {row[1] for row in self._conn.execute("PRAGMA table_info(users)")}
+            for name, ddl in NEW_USER_COLUMNS.items():
+                if name not in have:
+                    self._conn.execute(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
             self._conn.commit()
 
     def close(self) -> None:
@@ -86,6 +108,11 @@ class DB:
             rows = self._conn.execute("SELECT * FROM users WHERE daily_time IS NOT NULL").fetchall()
         return [self._decode(r) for r in rows]
 
+    def users_with_followups(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM users WHERE followups NOT IN ('{}', '')").fetchall()
+        return [self._decode(r) for r in rows]
+
     def update_user(self, user_key: str, **fields: Any) -> None:
         if not fields:
             return
@@ -100,7 +127,7 @@ class DB:
 
     def delete_user(self, user_key: str) -> None:
         with self._lock:
-            for table in ("users", "messages", "seen_jobs"):
+            for table in ("users", "messages", "seen_jobs", "applications"):
                 self._conn.execute(f"DELETE FROM {table} WHERE user_key = ?", (user_key,))
             self._conn.commit()
 
@@ -174,3 +201,21 @@ class DB:
                 [(user_key, j, now) for j in job_ids],
             )
             self._conn.commit()
+
+    # ---- applications -----------------------------------------------------
+    def add_application(self, user_key: str, job: dict[str, Any], now: float | None = None) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO applications (user_key, job_id, title, company, url, applied_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (user_key, str(job.get("id") or job.get("url") or job.get("title")), job.get("title") or "",
+                 job.get("company") or "", job.get("url") or "", now if now is not None else time.time()),
+            )
+            self._conn.commit()
+
+    def applications(self, user_key: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT job_id, title, company, url, applied_at FROM applications WHERE user_key = ? "
+                "ORDER BY applied_at DESC", (user_key,)).fetchall()
+        return [dict(r) for r in rows]

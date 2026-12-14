@@ -1,4 +1,5 @@
-"""Daily updates: every 30 seconds, send the digest to users whose chosen time has come.
+"""Daily updates and check-ins: every 30 seconds, send the digest to users whose chosen time has
+come, and any follow-up question that is due.
 
 A digest only counts as sent once the channel confirms delivery. Temporary failures are
 retried; after a few failed rounds (or a permanent failure such as the user blocking the
@@ -33,6 +34,7 @@ async def run_scheduler(alice: Alice, senders: dict[str, Sender], interval: floa
     while True:
         try:
             await tick(alice, senders)
+            await checkin_tick(alice, senders)
             now = asyncio.get_running_loop().time()
             if not last_prune or now - last_prune > 3600:  # hourly: delete messages past retention
                 removed = alice.db.prune_messages(settings.message_retention_days)
@@ -104,3 +106,34 @@ def _note_failure(alice: Alice, user: dict, day: str, permanent: bool) -> None:
         alice.skip_digest_today(user, day)
         _failed_rounds.pop(key, None)
         log.warning("giving up on today's digest for %s", user["user_key"])
+
+
+async def checkin_tick(alice: Alice, senders: dict[str, Sender], now: dt.datetime | None = None,
+                       backoff: float = 2.0) -> int:
+    """Send due follow-up questions (one a day at most). Returns how many were delivered.
+
+    Alice.prepare_checkin decides what is due and whether now is a good moment; users with daily
+    updates mostly get their question inside the update instead.
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    sent = 0
+    for user in alice.db.users_with_followups():
+        send = senders.get(user["channel"])
+        if not send:
+            continue
+        checkin = alice.prepare_checkin(user, now)
+        if not checkin:
+            continue
+        if user["channel"] == "whatsapp" and now.timestamp() - (user.get("last_inbound_at") or 0) > WHATSAPP_WINDOW:
+            continue  # can't message first on WhatsApp: Alice asks when they next write
+        if sent:
+            await asyncio.sleep(settings.daily_stagger_seconds)
+        try:
+            await deliver(send, user["chat_id"], checkin.text, backoff=backoff)
+        except DeliveryError as e:
+            log.warning("check-in delivery failed for %s: %s", user["user_key"], e)
+            alice.skip_checkin_today(user, checkin.day)  # try again tomorrow, or when they write
+            continue
+        alice.confirm_checkin(user, checkin)
+        sent += 1
+    return sent

@@ -29,7 +29,7 @@ from alice.resume import ResumeError, extract_text  # noqa: E402
 from alice.channels import DeliveryError  # noqa: E402
 from alice.opportunities import (Job, SOURCE_LINKS, filter_by_type, format_job, is_fresh,  # noqa: E402
                                  job_kinds, remote_wanted, wanted_types)
-from alice.scheduler import tick  # noqa: E402
+from alice.scheduler import checkin_tick, tick  # noqa: E402
 
 REMOTIVE = {"jobs": [
     {"id": 1, "url": "https://remotive.com/remote-jobs/design/junior-ui-designer-1", "title": "Junior UI Designer",
@@ -214,7 +214,7 @@ def make_pdf(text: str) -> bytes:
     return out.getvalue()
 
 
-class AliceTest(unittest.IsolatedAsyncioTestCase):
+class AliceBase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = DB(os.path.join(self.tmp.name, "t.db"))
@@ -238,6 +238,8 @@ class AliceTest(unittest.IsolatedAsyncioTestCase):
             replies = await self.say(answer, chat)
         return replies
 
+
+class AliceTest(AliceBase):
     async def test_onboarding_builds_profile(self):
         first = await self.say("hi")
         self.assertIn("What's your name", first[0])
@@ -508,6 +510,171 @@ class AliceTest(unittest.IsolatedAsyncioTestCase):
         removed = self.db.prune_messages(30, now=dt.datetime.now().timestamp() + 31 * 86400)
         self.assertGreater(removed, 0)
         self.assertEqual(self.db.message_count("telegram:1"), 0)
+
+
+
+LAGOS = dt.timezone(dt.timedelta(hours=1))
+
+
+def at(day, hour, minute=0):
+    return dt.datetime(2026, 12, day, hour, minute, tzinfo=LAGOS)
+
+
+class FollowupTest(AliceBase):
+    """Alice asks whether the user applied to the jobs it sent, and how its last piece of help went."""
+
+    async def say_at(self, text, when, chat="1", channel="telegram"):
+        self.alice._now = lambda: when
+        return await self.alice.handle(channel, chat, text, now=when.timestamp())
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.sent: list[str] = []
+
+        async def sender(chat_id, text):
+            self.sent.append(text)
+        self.senders = {"telegram": sender, "whatsapp": sender}
+
+    async def onboard_at(self, when):
+        for text in ["/start", "Tolu", "I did a UI/UX bootcamp in Ilorin. I know Figma and want UI designer "
+                     "internships or remote gigs", "Ilorin, Nigeria, yes remote"]:
+            await self.say_at(text, when)
+
+    async def test_asks_next_morning_about_yesterdays_jobs(self):
+        await self.onboard_at(at(14, 10))
+        found = (await self.say_at("find", at(14, 10, 5)))[0]
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(14, 18)), 0)   # not the same day
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(15, 8)), 0)    # not before 09:00
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(15, 9, 30)), 1)
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(15, 15)), 0)   # one check-in a day
+        msg = self.sent[0]
+        self.assertIn("Did you apply to any of the jobs I sent you yesterday?", msg)
+        self.assertIn("1. ", msg)
+        self.assertNotIn("https://", msg)
+        first_title = self.db.get_user("telegram:1")["last_results"][0]["title"]
+        self.assertIn(first_title, found)
+        reply = (await self.say_at("1 2", at(15, 10)))[0]   # bare numbers right after the question
+        self.assertIn("I've noted that you applied to", reply)
+        apps = self.db.applications("telegram:1")
+        self.assertEqual(len(apps), 2)
+        self.assertIn(first_title, (await self.say_at("applied", at(15, 10, 5)))[0])
+        self.assertNotIn("asked", self.db.get_user("telegram:1")["followups"])
+
+    async def test_none_and_unrelated_replies(self):
+        await self.onboard_at(at(14, 10))
+        await self.say_at("find", at(14, 10, 5))
+        await checkin_tick(self.alice, self.senders, at(15, 9, 30))
+        other = await self.say_at("I moved to Lagos", at(15, 10))   # not an answer: handled normally
+        self.assertEqual(other, ["Noted!"])
+        self.assertIn("asked", self.db.get_user("telegram:1")["followups"])
+        self.assertIn("No problem", (await self.say_at("none", at(15, 10, 5)))[0])
+        self.assertEqual(self.db.applications("telegram:1"), [])
+        self.assertIn("applied 2", (await self.say_at("applied", at(15, 10, 6)))[0])  # nothing yet: how to
+
+    async def test_proposal_followed_up_hours_later_in_one_message(self):
+        await self.onboard_at(at(14, 10))
+        await self.say_at("find", at(14, 10, 5))
+        await self.say_at("proposal 1", at(14, 19, 30))    # 4 hours later is past 21:00, so next morning
+        job = self.db.get_user("telegram:1")["last_results"][0]
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(14, 23, 45)), 0)
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(15, 9, 5)), 1)
+        self.assertEqual(len(self.sent), 1)                 # both questions in one message
+        msg = self.sent[0]
+        self.assertIn(f"How did it go with your proposal for {job['title']} at {job['company']}?", msg)
+        self.assertIn("Did you apply to any of the jobs", msg)
+        self.assertNotIn(f"1. {job['title']} at", msg)      # the proposal question already covers it
+        self.assertIn("Well done", (await self.say_at("sent", at(15, 10)))[0])
+        self.assertEqual([a["title"] for a in self.db.applications("telegram:1")], [job["title"]])
+        self.assertIn("No problem", (await self.say_at("none", at(15, 10, 5)))[0])
+        self.assertNotIn("asked", self.db.get_user("telegram:1")["followups"])
+
+    async def test_proposal_in_the_day_is_followed_up_4_hours_later(self):
+        await self.onboard_at(at(14, 9))
+        await self.say_at("proposal We need a Canva designer for social media posts for 3 months", at(14, 10))
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(14, 13, 55)), 0)
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(14, 14, 1)), 1)
+        self.assertIn("proposal for the job you sent me", self.sent[0])
+        self.assertIn("No rush", (await self.say_at("not yet", at(14, 15)))[0])
+        self.assertEqual(self.db.applications("telegram:1"), [])
+
+    async def test_never_interrupts_an_active_chat(self):
+        await self.onboard_at(at(14, 9))
+        await self.say_at("proposal We need a Canva designer for social media posts for 3 months", at(14, 10))
+        await self.say_at("I moved to Lagos", at(14, 13, 50))
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(14, 14, 5)), 0)   # wrote 15 min ago
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(14, 14, 25)), 1)
+
+    async def test_asks_inside_the_chat_when_they_write(self):
+        await self.onboard_at(at(14, 10))
+        await self.say_at("find", at(14, 10, 5))
+        old_titles = [j["title"] for j in self.db.get_user("telegram:1")["last_results"]]
+        replies = await self.say_at("find", at(15, 7))      # before 09:00, but they're here
+        self.assertIn("I sent you yesterday", replies[-1])
+        self.assertIn(old_titles[0], replies[-1])           # about yesterday's list, not today's
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(15, 12)), 0)   # already asked today
+
+    async def test_daily_update_carries_the_question(self):
+        await self.onboard_at(at(13, 10))
+        await self.say_at("daily 08:00", at(13, 10, 1))
+        await tick(self.alice, self.senders, at(14, 8))
+        self.assertNotIn("quick check-in", self.sent[0])    # nothing to ask yet
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(14, 12)), 0)   # the update covers jobs
+        await tick(self.alice, self.senders, at(15, 8))
+        self.assertIn("First, a quick check-in", self.sent[1])
+        self.assertIn("I sent you yesterday", self.sent[1])
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(15, 12)), 0)
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("I've noted", (await self.say_at("applied 1", at(15, 9)))[0])
+
+    async def test_practice_is_followed_up(self):
+        await self.onboard_at(at(14, 9))
+        await self.say_at("practice interview", at(14, 10))
+        await self.say_at("I'm a designer who loves fintech", at(14, 10, 1))
+        await self.say_at("end", at(14, 10, 2))
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(14, 14, 5)), 1)
+        self.assertIn("How are you feeling after your interview practice?", self.sent[0])
+        self.assertNotIn("asked", self.db.get_user("telegram:1")["followups"])   # nothing to answer
+
+    async def test_whatsapp_waits_for_the_user_to_write(self):
+        for text in ["hi", "Tolu", "I know Figma and want UI design gigs", "Ilorin, yes remote"]:
+            await self.say_at(text, at(14, 9), chat="2348", channel="whatsapp")
+        await self.say_at("proposal We need a Canva designer for social media posts for 3 months", at(14, 10),
+                          chat="2348", channel="whatsapp")
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(15, 11)), 0)   # outside the 24h window
+        replies = await self.say_at("hello", at(15, 12), chat="2348", channel="whatsapp")
+        self.assertIn("How did it go with your proposal", replies[-1])
+
+    async def test_followups_expire(self):
+        await self.onboard_at(at(14, 10))
+        await self.say_at("find", at(14, 10, 5))
+        self.assertEqual(await checkin_tick(self.alice, self.senders, at(18, 10)), 0)
+
+    async def test_reset_deletes_applications(self):
+        await self.onboard_at(at(14, 10))
+        await self.say_at("find", at(14, 10, 5))
+        await self.say_at("applied 1", at(14, 11))
+        self.assertEqual(len(self.db.applications("telegram:1")), 1)
+        await self.say_at("reset confirm", at(14, 12))
+        self.assertEqual(self.db.applications("telegram:1"), [])
+
+    def test_old_database_gets_new_columns(self):
+        path = os.path.join(self.tmp.name, "old.db")
+        import sqlite3
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE users (user_key TEXT PRIMARY KEY, channel TEXT NOT NULL, chat_id TEXT NOT NULL, "
+                     "state TEXT NOT NULL DEFAULT 'new', onboarding_step INTEGER NOT NULL DEFAULT 0, "
+                     "profile TEXT NOT NULL DEFAULT '{}', generated_profile TEXT NOT NULL DEFAULT '', "
+                     "daily_time TEXT, timezone TEXT, last_daily_date TEXT, last_inbound_at REAL, "
+                     "last_results TEXT NOT NULL DEFAULT '[]', practice TEXT NOT NULL DEFAULT '{}', "
+                     "created_at REAL NOT NULL)")
+        conn.execute("INSERT INTO users (user_key, channel, chat_id, created_at) VALUES ('telegram:9', 'telegram', '9', 1)")
+        conn.commit()
+        conn.close()
+        db = DB(path)
+        user = db.get_user("telegram:9")
+        self.assertEqual(user["followups"], {})
+        self.assertIsNone(user["last_checkin_date"])
+        db.close()
 
 
 class ExtraSourcesTest(unittest.IsolatedAsyncioTestCase):

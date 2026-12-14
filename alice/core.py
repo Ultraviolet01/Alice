@@ -22,10 +22,39 @@ NOT_VERIFIED = ("Note: these come from public job boards and I haven't verified 
 
 
 @dataclass
+class Checkin:
+    """A follow-up question Alice is about to ask, and what it asks about."""
+    text: str
+    due: dict[str, float]   # which follow-ups it covers ("jobs", "action") and when each was recorded
+    asked: dict[str, Any]   # what the user's answer will be read against
+    day: str                # YYYY-MM-DD in the user's time zone
+
+
+@dataclass
 class Digest:
     text: str
     jobs: list[Job]
     day: str
+    at: float = 0.0
+    checkin: Checkin | None = None
+
+
+# Follow-ups: Alice checks back on the jobs it sent and on the last thing it did for the user.
+FOLLOWUP_AFTER = dt.timedelta(hours=4)   # a proposal or practice session is followed up 4 hours later...
+DAY_START, DAY_END = 9, 21               # ...but only between 09:00 and 21:00 local time, else next morning
+FOLLOWUP_EXPIRES = dt.timedelta(days=3)  # a follow-up that couldn't be asked by then is dropped
+ANSWER_WINDOW = dt.timedelta(hours=48)   # how long Alice reads replies as answers to its question
+ACTIVE_GAP = dt.timedelta(minutes=30)    # never interrupt someone who wrote in the last 30 minutes
+NEAR_DIGEST = dt.timedelta(hours=3)      # inside 3 hours of the daily update, the update carries the question
+
+SENT_WORDS = {"sent", "sent it", "i sent it", "i've sent it", "ive sent it", "yes", "yes i sent it", "yeah", "yep",
+              "done", "submitted", "i submitted it", "applied", "i applied", "yes sent", "yes i did", "i did"}
+NOT_YET_WORDS = {"not yet", "no", "nope", "no not yet", "not sent", "i haven't", "i havent", "not yet sent",
+                 "haven't sent it", "havent sent it", "no i haven't", "no i havent", "no i didn't", "no i didnt"}
+NONE_WORDS = {"none", "none of them", "no", "nope", "not yet", "no i didn't", "no i didnt", "i didn't", "i didnt",
+              "not really", "no none", "nothing", "no not yet"}
+APPLIED_RE = re.compile(r"(?:(?:yes|yeah|yep)[\s,]+)?(?:i\s+)?(?:applied|apply)(?:\s+(?:to|for))?\s*(.*)")
+NUMBERS_RE = re.compile(r"(?:\d+|all|all of them)(?:\s*(?:,|&|and)?\s*\d+)*")
 
 ONBOARDING = [
     ("name", "Hi, I'm Alice 👋 I help you turn what you've learned into real opportunities: a strong profile, "
@@ -54,6 +83,7 @@ MENU = (
     "practice interview: practise an interview (also: client, salary, networking). \"end\" to finish\n"
     "update I also know React: tell me something new about you\n"
     "Send your CV (PDF or Word) any time and I'll update your profile from it\n"
+    "applied 2: tell me you applied to job 2 (\"applied\" on its own lists what you've applied to)\n"
     "privacy: what I keep about you and who processes it\n"
     "reset (or \"forget me\"): delete everything I know about you"
 )
@@ -65,7 +95,8 @@ LIST_KEYS = {"skills", "desired_roles", "opportunity_types", "search_keywords", 
 PRIVACY = (
     "Your privacy:\n"
     "- I keep your profile (name, background, skills, the work you want, location), your settings, "
-    "the jobs I've shown you and your recent messages, so I can help you over time.\n"
+    "the jobs I've shown you, the ones you tell me you applied to and your recent messages, "
+    "so I can help you over time.\n"
     "- When you send a CV, I read it once to build your profile. I don't keep the file or its full text.\n"
     "- To write replies, your messages, profile and CV text are sent to an AI provider ({provider}; "
     "a backup service is only used if the main one is busy). "
@@ -148,8 +179,15 @@ class Alice:
         text = (text or "").strip()
         if not text:
             return ["I can only read text for now. Type \"menu\" to see what I can do."]
+        now_dt = dt.datetime.fromtimestamp(now, dt.timezone.utc) if now is not None else self._now()
+        # A check-in that is due, worked out before this message can change it (a new search
+        # replaces the job list that the question is about).
+        pending = self.prepare_checkin(user, now_dt, in_chat=True)
+        answered = None
         try:
-            replies = await self._route(user, text)
+            if user["state"] == "ready" and not FORGET_ME.match(text):
+                answered = self._checkin_answer(user, text, now_dt)
+            replies = answered if answered is not None else await self._route(user, text)
         except LLMError:
             log.exception("LLM failure")
             replies = ["Sorry, my AI brain is busy right now (free-tier limit). Please try again in a minute."]
@@ -158,6 +196,9 @@ class Alice:
             replies = ["Sorry, something went wrong on my side. Please try again."]
         if self.db.get_user(key) is None:
             return replies  # the user just deleted their data: store nothing about this exchange
+        if answered is None and pending and self.db.get_user(key)["state"] == "ready":
+            replies.append(pending.text)  # something is due and they're here: ask now, not later
+            self._mark_asked(key, pending)
         self.db.add_message(key, "user", text)
         for r in replies:
             self.db.add_message(key, "assistant", r)
@@ -261,6 +302,8 @@ class Alice:
             return [await self._find(user, arg)]
         if cmd in ("proposal", "cover", "apply"):
             return await self._proposal_command(user, arg)
+        if cmd in ("applied", "applications"):
+            return [self._applied_command(user, arg)]
         if cmd == "daily":
             return [self._set_daily(user, arg)]
         if cmd in ("timezone", "tz"):
@@ -371,9 +414,13 @@ class Alice:
             self._record_shown(user, picked)
         return picked
 
-    def _record_shown(self, user: dict[str, Any], jobs: list[Job]) -> None:
+    def _record_shown(self, user: dict[str, Any], jobs: list[Job], now: dt.datetime | None = None) -> None:
         self.db.update_user(user["user_key"], last_results=[j.to_dict() for j in jobs])
         self.db.mark_jobs_seen(user["user_key"], [j.id for j in jobs])
+        now = now or self._now()
+        self._set_followup(user["user_key"], "jobs", {
+            "list": [{"id": j.id, "title": j.title, "company": j.company, "url": j.url} for j in jobs],
+            "at": now.timestamp(), "day": now.astimezone(self._user_tz(user)).date().isoformat()})
 
     # ---------------------------------------------------------------- proposals
     async def _proposal_command(self, user: dict[str, Any], arg: str) -> list[str]:
@@ -394,12 +441,16 @@ class Alice:
             job_text = f"Title: {job.title}\nCompany: {job.company}\nLocation: {job.location}\nDetails: {job.description[:2500]}"
             header = f"Proposal for {job.title} at {job.company}:\n\n"
             footer = f"\n\nApply here: {job.url}"
+            label = f"{job.title} at {job.company}"
+            about = {"id": job.id, "title": job.title, "company": job.company, "url": job.url}
         else:
             header, footer = "Here's your proposal:\n\n", ""
+            label, about = "the job you sent me", None
         text = await self.llm.chat([
             {"role": "system", "content": prompts.PROPOSAL},
             {"role": "user", "content": f"USER PROFILE:\n{profile_brief(user['profile'])}\n\nOPPORTUNITY:\n{job_text}"},
         ], temperature=0.6, max_tokens=800)
+        self._followup_action(user, {"kind": "proposal", "label": label, "job": about})
         return [header + text + footer]
 
     # ------------------------------------------------------------ daily updates
@@ -447,6 +498,11 @@ class Alice:
         name = user["profile"].get("name") or "there"
         jobs = await self.find_jobs(user, exclude_seen=True, n=3, record=False)
         parts = [f"Good day, {name}! Your Alice update for {local.strftime('%a %d %b')}:"]
+        checkin = self.prepare_checkin(user, now or self._now(), in_digest=True)
+        if checkin:
+            parts.append("First, a quick check-in.\n" + checkin.text)
+            if jobs:
+                parts.append("Today's new matches:")
         if jobs:
             parts.append("\n\n".join(format_job(i + 1, j) for i, j in enumerate(jobs)))
             parts.append("Send \"proposal 1\" (or 2, 3) and I'll write your application.\n" + NOT_VERIFIED)
@@ -460,17 +516,225 @@ class Alice:
             parts.append("Tip of the day: " + tip)
         except LLMError:
             pass
-        return Digest(text="\n\n".join(parts), jobs=jobs, day=local.date().isoformat())
+        return Digest(text="\n\n".join(parts), jobs=jobs, day=local.date().isoformat(),
+                      at=(now or self._now()).timestamp(), checkin=checkin)
 
     def confirm_digest(self, user: dict[str, Any], digest: "Digest") -> None:
         """The digest reached the user: record the day, the jobs shown and the message."""
         self.db.update_user(user["user_key"], last_daily_date=digest.day)
+        if digest.checkin:  # before recording today's jobs, which become tomorrow's question
+            self._mark_asked(user["user_key"], digest.checkin)
         if digest.jobs:
-            self._record_shown(user, digest.jobs)
+            self._record_shown(user, digest.jobs, dt.datetime.fromtimestamp(digest.at, dt.timezone.utc)
+                               if digest.at else None)
         self.db.add_message(user["user_key"], "assistant", digest.text)
 
     def skip_digest_today(self, user: dict[str, Any], day: str) -> None:
         self.db.update_user(user["user_key"], last_daily_date=day)
+
+    # --------------------------------------------------------------- follow-ups
+    def _now(self) -> dt.datetime:
+        return dt.datetime.now(dt.timezone.utc)
+
+    def _set_followup(self, user_key: str, part: str, value: dict[str, Any] | None) -> None:
+        user = self.db.get_user(user_key)
+        if not user:
+            return
+        followups = dict(user.get("followups") or {})
+        if value is None:
+            followups.pop(part, None)
+        else:
+            followups[part] = value
+        self.db.update_user(user_key, followups=followups)
+
+    def _followup_action(self, user: dict[str, Any], action: dict[str, Any]) -> None:
+        """Remember the last thing Alice did, to ask how it went a few hours later (or next morning)."""
+        now = self._now()
+        local = (now + FOLLOWUP_AFTER).astimezone(self._user_tz(user))
+        if local.hour < DAY_START:
+            local = local.replace(hour=DAY_START, minute=0, second=0, microsecond=0)
+        elif local.hour >= DAY_END:
+            local = (local + dt.timedelta(days=1)).replace(hour=DAY_START, minute=0, second=0, microsecond=0)
+        self._set_followup(user["user_key"], "action", {**action, "at": now.timestamp(), "due": local.timestamp()})
+
+    def _due_followups(self, user: dict[str, Any], now: dt.datetime) -> dict[str, dict[str, Any]]:
+        followups = user.get("followups") or {}
+        today = now.astimezone(self._user_tz(user)).date().isoformat()
+        cutoff = (now - FOLLOWUP_EXPIRES).timestamp()
+        applied = {a["job_id"] for a in self.db.applications(user["user_key"])}
+        due: dict[str, dict[str, Any]] = {}
+        action = followups.get("action")
+        if action and action.get("at", 0) >= cutoff and now.timestamp() >= action.get("due", 0):
+            due["action"] = action
+        jobs = followups.get("jobs")
+        if jobs and jobs.get("at", 0) >= cutoff and jobs.get("day", today) < today:
+            skip = applied | {((action or {}).get("job") or {}).get("id")} if "action" in due else applied
+            items = [j for j in jobs.get("list", []) if j.get("id") not in skip]
+            if items:
+                due["jobs"] = {**jobs, "list": items}
+        return due
+
+    def _digest_is_near(self, user: dict[str, Any], now: dt.datetime) -> bool:
+        """True when today's daily update is about to go, or went out a short while ago."""
+        if not user.get("daily_time"):
+            return False
+        local = now.astimezone(self._user_tz(user))
+        hour, minute = map(int, user["daily_time"].split(":"))
+        at = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if user.get("last_daily_date") == local.date().isoformat():
+            return local - at < dt.timedelta(hours=2)
+        return at - local < NEAR_DIGEST
+
+    def prepare_checkin(self, user: dict[str, Any] | None, now: dt.datetime, *, in_chat: bool = False,
+                        in_digest: bool = False) -> Checkin | None:
+        """The check-in question that is due now, or None. One check-in a day at most.
+
+        Standalone check-ins (sent by the scheduler) only go out between 09:00 and 21:00, never while
+        the user is mid-conversation, and never near their daily update, which carries the question
+        instead. Users with daily updates get the "did you apply?" question in the update itself.
+        """
+        if not user or user.get("state") != "ready":
+            return None
+        local = now.astimezone(self._user_tz(user))
+        today = local.date().isoformat()
+        if user.get("last_checkin_date") == today:
+            return None
+        due = self._due_followups(user, now)
+        if user.get("daily_time") and not in_digest and user.get("last_daily_date") != today:
+            due.pop("jobs", None)  # today's update will ask
+        if not in_chat and not in_digest:
+            if not DAY_START <= local.hour < DAY_END:
+                return None
+            last_in = user.get("last_inbound_at") or 0
+            if now.timestamp() - last_in < ACTIVE_GAP.total_seconds():
+                return None
+            if self._digest_is_near(user, now):
+                return None
+            due.pop("jobs", None) if user.get("daily_time") else None
+        if not due:
+            return None
+        lines, asked = [], {"at": now.timestamp(), "standalone": not in_digest}
+        action = due.get("action")
+        if action and action.get("kind") == "proposal":
+            lines.append(f"How did it go with your proposal for {action['label']}? "
+                         "Reply \"sent\" if you sent it, or \"not yet\".")
+            asked["proposal"] = action
+        elif action:
+            lines.append(f"How are you feeling after your {action['label']}? If the real conversation is "
+                         f"coming up, send \"practice {action.get('practice_type', 'interview')}\" for another round.")
+        jobs = due.get("jobs")
+        if jobs:
+            yesterday = (local.date() - dt.timedelta(days=1)).isoformat()
+            when = "yesterday" if jobs["day"] == yesterday else \
+                "on " + dt.date.fromisoformat(jobs["day"]).strftime("%a %d %b")
+            listing = "\n".join(f"{i}. {j['title']} at {j['company']}" for i, j in enumerate(jobs["list"], 1))
+            lines.append(f"Did you apply to any of the jobs I sent you {when}?\n{listing}\n"
+                         "Reply \"applied 1\" (or \"applied 1 3\"), or \"none\".")
+            asked["jobs"] = jobs["list"]
+        text = "\n\n".join(lines)
+        if not in_chat and not in_digest:
+            text = f"Hi {user['profile'].get('name') or 'there'}, quick check-in.\n\n" + text
+        asked["text"] = text
+        return Checkin(text=text, due={part: f.get("at", 0) for part, f in due.items()}, asked=asked, day=today)
+
+    def _mark_asked(self, user_key: str, checkin: Checkin) -> None:
+        user = self.db.get_user(user_key)
+        if not user:
+            return
+        followups = dict(user.get("followups") or {})
+        for part, at in checkin.due.items():
+            if (followups.get(part) or {}).get("at") == at:  # not replaced since, e.g. by a new search
+                followups.pop(part, None)
+        if checkin.asked.get("proposal") or checkin.asked.get("jobs"):
+            followups["asked"] = checkin.asked
+        else:
+            followups.pop("asked", None)
+        self.db.update_user(user_key, followups=followups, last_checkin_date=checkin.day)
+
+    def confirm_checkin(self, user: dict[str, Any], checkin: Checkin) -> None:
+        """A standalone check-in reached the user."""
+        self._mark_asked(user["user_key"], checkin)
+        self.db.add_message(user["user_key"], "assistant", checkin.text)
+
+    def skip_checkin_today(self, user: dict[str, Any], day: str) -> None:
+        self.db.update_user(user["user_key"], last_checkin_date=day)
+
+    def _checkin_answer(self, user: dict[str, Any], text: str, now: dt.datetime) -> list[str] | None:
+        """Read a reply to Alice's last check-in question. None if the message isn't an answer."""
+        followups = dict(user.get("followups") or {})
+        asked = dict(followups.get("asked") or {})
+        if not asked or now.timestamp() - asked.get("at", 0) > ANSWER_WINDOW.total_seconds():
+            return None
+        t = re.sub(r"\s+", " ", text.lower()).strip(" .!?")
+        key = user["user_key"]
+        proposal, jobs = asked.get("proposal"), asked.get("jobs")
+
+        def save(reply: str) -> list[str]:
+            if not (asked.get("proposal") or asked.get("jobs")):
+                followups.pop("asked", None)
+            else:
+                followups["asked"] = asked
+            self.db.update_user(key, followups=followups)
+            return [reply]
+
+        if proposal and not re.search(r"\d", t):
+            if t in SENT_WORDS:
+                if proposal.get("job"):
+                    self.db.add_application(key, proposal["job"], now.timestamp())
+                asked.pop("proposal")
+                return save("Well done for sending it! I've noted it. If they reply, tell me and I'll help you "
+                            "get ready for the next step.")
+            if t in NOT_YET_WORDS and not (jobs and t in ("none", "none of them")):
+                asked.pop("proposal")
+                return save("No rush. If something in the proposal doesn't feel right, tell me what to change "
+                            "and I'll rewrite it.")
+        if jobs:
+            m = APPLIED_RE.fullmatch(t)
+            picks = m.group(1).strip() if m else None
+            if picks is None and asked.get("standalone") and NUMBERS_RE.fullmatch(t):
+                picks = t  # a bare "1 3" right after a check-in message
+            if picks is not None:
+                if picks.startswith("all"):
+                    chosen = list(jobs)
+                else:
+                    nums = [int(n) for n in re.findall(r"\d+", picks)]
+                    chosen = [jobs[n - 1] for n in dict.fromkeys(nums) if 1 <= n <= len(jobs)]
+                    if not nums:
+                        return ["Nice! Which ones? Reply with their numbers, like \"applied 1 3\"."]
+                    if not chosen:
+                        return [f"I only listed {len(jobs)} job{'s' if len(jobs) > 1 else ''}. "
+                                "Reply with their numbers, like \"applied 1\"."]
+                for job in chosen:
+                    self.db.add_application(key, job, now.timestamp())
+                asked.pop("jobs")
+                names = " and ".join(f"{j['title']} at {j['company']}" for j in chosen)
+                return save(f"Nice one! I've noted that you applied to {names}. Good luck! Tell me if you hear "
+                            "back and I'll help you prepare.")
+            if t in NONE_WORDS:
+                asked.pop("jobs")
+                return save("No problem. When one catches your eye, send \"find\" to see your matches and "
+                            "\"proposal\" with its number, and I'll write the application with you.")
+        return None
+
+    def _applied_command(self, user: dict[str, Any], arg: str) -> str:
+        nums = [int(n) for n in re.findall(r"\d+", arg)]
+        if nums:
+            results = user["last_results"]
+            chosen = [results[n - 1] for n in dict.fromkeys(nums) if 1 <= n <= len(results)]
+            if not chosen:
+                return "I don't have that job in your last search. Send \"find\" first, then \"applied\" with its number."
+            for job in chosen:
+                self.db.add_application(user["user_key"], job, self._now().timestamp())
+            return "Noted, good luck! " + " and ".join(f"{j['title']} at {j['company']}" for j in chosen) + \
+                " added to your applications. Send \"applied\" to see them all."
+        apps = self.db.applications(user["user_key"])
+        if not apps:
+            return ("You haven't told me about any applications yet. After you apply to a job from my list, "
+                    "send \"applied\" with its number, like \"applied 2\".")
+        tz = self._user_tz(user)
+        lines = [f"- {a['title']} at {a['company']} "
+                 f"({dt.datetime.fromtimestamp(a['applied_at'], tz).strftime('%a %d %b')})" for a in apps[:20]]
+        return "Jobs you've told me you applied to:\n" + "\n".join(lines)
 
     # ---------------------------------------------------------------- practice
     async def _start_practice(self, user: dict[str, Any], arg: str) -> list[str]:
@@ -518,6 +782,8 @@ class Alice:
         transcript = "\n".join(
             f"{'User' if m['role'] == 'user' else 'Them'}: {m['content']}" for m in history
         )
+        ptype = session.get("type", "interview")
+        self._followup_action(user, {"kind": "practice", "label": f"{ptype} practice", "practice_type": ptype})
         feedback = await self.llm.chat([
             {"role": "system", "content": prompts.PRACTICE_FEEDBACK},
             {"role": "user", "content": f"Scenario: {session.get('type')} for {session.get('role')}\n\n{transcript}"},
@@ -528,8 +794,10 @@ class Alice:
     async def _agent(self, user: dict[str, Any], text: str) -> list[str]:
         history = self.db.recent_messages(user["user_key"], limit=10)
         last = "\n".join(f"{i + 1}. {j['title']} at {j['company']}" for i, j in enumerate(user["last_results"]))
+        asked = (user.get("followups") or {}).get("asked") or {}
         system = (prompts.AGENT + f"\n\nToday: {dt.date.today().isoformat()}\nUSER PROFILE:\n"
-                  f"{profile_brief(user['profile'])}\n\nLAST JOB LIST:\n{last or '(none)'}")
+                  f"{profile_brief(user['profile'])}\n\nLAST JOB LIST:\n{last or '(none)'}"
+                  f"\n\nYOUR LAST CHECK-IN QUESTION TO THEM (they may be answering it):\n{asked.get('text') or '(none)'}")
         data = await self.llm.chat_json(
             [{"role": "system", "content": system}] + history + [{"role": "user", "content": text}],
             temperature=0.5, max_tokens=700,

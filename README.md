@@ -112,7 +112,7 @@ Then fill in `.env`:
    - **NVIDIA:** a key from [build.nvidia.com](https://build.nvidia.com) in `NVIDIA_API_KEY`. The
      default model is `qwen/qwen3-next-80b-a3b-instruct`; set `NVIDIA_MODEL` to use another.
 4. **Jooble key (optional, for Nigerian listings).** Request a free key at ng.jooble.org/api/about and
-   put it in `JOOBLE_API_KEY`. Each Jooble country site has its own key. Without it, Alice uses
+   put it in `JOOBLE_API_KEY`. Each Jooble site has its own key: set `JOOBLE_HOST` to the site the key came from (`ng.jooble.org` by default, or `jooble.org` for a main-site key). Without it, Alice uses
    the other sources, which are mostly remote jobs.
    Himalayas is searched with the user's country, so it favours remote roles open to Nigeria.
    **Startup job pages:** `STARTUP_BOARDS` lists the startups whose own job pages Alice reads, as

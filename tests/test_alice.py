@@ -1581,6 +1581,12 @@ class PlaceTest(unittest.TestCase):
         self.assertEqual(nearness(job("Berlin, Germany"), "Ilorin", "Nigeria"), 0)
         self.assertEqual(nearness(job("Abuja", "Jooble"), "Ilorin", "Nigeria"), 1)
         self.assertEqual(nearness(job("Abuja", "Jooble"), "Accra", "Ghana"), 0)
+        from alice.config import settings
+        with mock.patch.object(settings, "jooble_host", "jooble.org"):
+            searched = Job(id="j", title="T", company="C", location="Lagos", url="https://x", source="Jooble",
+                           searched_place="Ilorin, Nigeria")
+            self.assertEqual(nearness(searched, "Ilorin", "Nigeria"), 1)
+            self.assertEqual(nearness(searched, "Accra", "Ghana"), 0)
         self.assertEqual(strip_place_words("local UI designer jobs near me"), "UI designer jobs")
 
     def test_work_mode_in_job_list(self):

@@ -108,7 +108,7 @@ class Settings:
     startup_boards: list[tuple[str, str, str]] = field(default_factory=lambda: parse_startup_boards(
         _env("STARTUP_BOARDS") or DEFAULT_STARTUP_BOARDS))
     jooble_api_key: str = field(default_factory=lambda: _env("JOOBLE_API_KEY"))
-    # Each Jooble country site has its own key. ng.jooble.org = Nigeria.
+    # Each Jooble site has its own key: ng.jooble.org = Nigeria, jooble.org = the main site (searches by location).
     jooble_host: str = field(default_factory=lambda: _env("JOOBLE_HOST", "ng.jooble.org"))
 
     telegram_token: str = field(default_factory=lambda: _env("TELEGRAM_BOT_TOKEN"))

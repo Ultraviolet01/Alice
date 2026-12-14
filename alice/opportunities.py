@@ -89,6 +89,7 @@ class Job:
     description: str = ""
     remote: bool = False
     workplace: str = ""  # "Hybrid" when the source says so
+    searched_place: str = ""  # the place a location search (Jooble) was asked for
     why: str = ""  # filled in by the ranker
 
     def to_dict(self) -> dict[str, Any]:
@@ -203,6 +204,7 @@ class JobSearch:
                     posted=(j.get("updated") or "")[:10],
                     description=strip_html(j.get("snippet", "")),
                     remote=bool(re.search(r"\bremote\b", f"{j.get('title', '')} {j.get('location', '')} {j.get('type', '')}", re.I)),
+                    searched_place=location,
                 ))
             return out
         return await self._cached(f"jooble:{keywords}|{location}", JOOBLE_TTL, fetch)
@@ -601,8 +603,12 @@ def nearness(job: Job, city: str, country: str) -> int:
     if country and (country.lower() in loc
                     or any(a in re.findall(r"[a-z.]+", loc) for a, c in COUNTRY_ALIASES.items() if c == country)):
         return 1
-    if job.source == "Jooble" and country and JOOBLE_COUNTRY.get(settings.jooble_host.split(".")[0]) == country:
-        return 1  # a country's Jooble site only lists jobs in that country
+    if job.source == "Jooble" and country:
+        site = JOOBLE_COUNTRY.get(settings.jooble_host.split(".")[0])
+        if site == country:
+            return 1  # a country's Jooble site only lists jobs in that country
+        if not site and job.searched_place and country.lower() in job.searched_place.lower():
+            return 1  # the main jooble.org site was searched for this place, and Jooble filters by it
     return 0
 
 

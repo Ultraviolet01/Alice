@@ -135,10 +135,10 @@ database on a Fly volume at `/data` so memory survives redeploys. Fly asks for a
 bills by usage.
 
 1. Install `flyctl` and sign in: `fly auth login`.
-2. Create the app with a name of your choice: `fly apps create alice-yourname`, then put that name
-   in the `app = ` line of `fly.toml`.
+2. Create the app (Fly's Launch page or `fly apps create`) and make sure the `app = ` line of
+   `fly.toml` matches its name. This repo's `fly.toml` is set to the app `alice` in `iad`.
 3. Create the volume for the database, in the same region as `primary_region` in `fly.toml`:
-   `fly volumes create alice_data --size 1 --region lhr`
+   `fly volumes create alice_data --size 1 --region iad`
 4. Add your keys as secrets, typed in your own terminal (never commit them or paste them in a chat):
    ```
    fly secrets set LLM_API_KEY=your-groq-key TELEGRAM_BOT_TOKEN=your-bot-token
@@ -148,7 +148,8 @@ bills by usage.
 5. Deploy one machine: `fly deploy --ha=false`
 6. Check it started: `fly logs` should show "Telegram bot is running". Message your bot on Telegram.
 
-Keep it at one machine (`fly scale count 1`): Telegram allows one polling bot per token, and the
+Don't add an `[http_service]` for Telegram: Alice doesn't serve web pages, so Fly would wait for a
+port that never opens and stop the machine. Keep it at one machine (`fly scale count 1`): Telegram allows one polling bot per token, and the
 database lives on one volume. Back up the database now and then with `fly ssh sftp get /data/alice.db`.
 
 **WhatsApp on Fly:** uncomment `[http_service]` in `fly.toml`, set the `WHATSAPP_*` secrets with

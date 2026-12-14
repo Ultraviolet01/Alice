@@ -101,7 +101,8 @@ Then fill in `.env`:
    of free quota, Alice moves straight to the next, in this order: Groq, then the fallback, then
    Z.ai, then NVIDIA. Set only the ones you want:
    - **Fallback (Gemini):** a free key from [aistudio.google.com](https://aistudio.google.com) in
-     `LLM_FALLBACK_API_KEY`, with a current model name in `LLM_FALLBACK_MODEL`.
+     `LLM_FALLBACK_API_KEY`, with a current model name in `LLM_FALLBACK_MODEL`, such as `gemini-3.5-flash-lite`
+     (new keys can't use the older `gemini-2.5` models).
    - **Z.ai:** a key from [z.ai](https://z.ai) in `ZAI_API_KEY`. The default model is the free
      `glm-4.7-flash`; set `ZAI_MODEL` to use another, such as the paid `glm-5.3-flash`.
    - **NVIDIA:** a key from [build.nvidia.com](https://build.nvidia.com) in `NVIDIA_API_KEY`. The
@@ -189,7 +190,7 @@ Railway sets `PORT` for you.
 python -m unittest discover -s tests -v
 ```
 
-75 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+76 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
 Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
 ranking and type filtering, proposals, cold emails (website research, the writing rules, portfolio links, refused private addresses), the agent's actions and memory, practice sessions, daily
 scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), check-ins (timing, answers, one message a day), reset and retention,

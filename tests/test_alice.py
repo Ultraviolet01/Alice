@@ -1244,6 +1244,14 @@ class ProviderChainTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer, "integrate.api.nvidia.com")
         self.assertEqual(calls.count("api.z.ai"), 2)  # one retry for a server hiccup
 
+    def test_error_log_says_why(self):
+        from alice.llm import _short
+
+        req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+        resp = httpx.Response(404, request=req, json={"error": {"message": "The model `x` does not exist"}})
+        err = httpx.HTTPStatusError("404", request=req, response=resp)
+        self.assertEqual(_short(err), "HTTP 404 (The model `x` does not exist)")
+
     async def test_chain_order_and_privacy_names_every_service(self):
         from alice.config import LLMProvider, settings
         from alice.core import provider_hosts

@@ -115,5 +115,14 @@ def parse_json(text: str) -> dict[str, Any]:
 def _short(err: Exception | None) -> str:
     """An error for the log, without the request URL or any key."""
     if isinstance(err, httpx.HTTPStatusError):
-        return f"HTTP {err.response.status_code}"
+        detail = ""
+        try:
+            body = err.response.json()
+            e = body[0] if isinstance(body, list) and body else body
+            e = e.get("error", e) if isinstance(e, dict) else e
+            detail = e.get("message", "") if isinstance(e, dict) else str(e)
+        except Exception:
+            detail = err.response.text
+        detail = re.sub(r"\s+", " ", str(detail)).strip()[:200]
+        return f"HTTP {err.response.status_code}" + (f" ({detail})" if detail else "")
     return type(err).__name__ if err else "unknown error"

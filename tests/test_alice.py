@@ -258,6 +258,42 @@ class AliceBase(unittest.IsolatedAsyncioTestCase):
         return replies
 
 
+class TidyTextTest(AliceBase):
+    async def test_start_with_a_profile_greets_by_name(self):
+        await self.onboard()
+        reply = (await self.say("/start"))[0]
+        self.assertIn("Hi Tolu!", reply)
+        self.assertIn("What can I help you with", reply)
+        self.assertNotIn("What's your name", reply)
+        self.assertIn("Tolu", self.db.get_user("telegram:1")["profile"]["name"])  # profile kept
+
+    async def test_start_after_giving_name_doesnt_ask_again(self):
+        await self.say("/start")
+        await self.say("Tolu")
+        reply = (await self.say("/start"))[0]
+        self.assertNotIn("What's your name", reply)
+        self.assertIn("Hi Tolu, welcome back", reply)
+        self.assertIn("Tell me a little about yourself", reply)
+
+    async def test_new_profile_ends_with_a_short_next_step(self):
+        replies = await self.onboard()
+        self.assertIn("daily 08:00", replies[-1])
+        self.assertLess(len(replies[-1].splitlines()), 6)  # not the whole command list
+        self.assertIn("help", replies[-1])
+
+    def test_telegram_formatting(self):
+        from alice.channels import plain_text, telegram_html, whatsapp_text
+
+        text = "**Jobs**\nHeadline: UI <designer> & dev\n- Send \"find\" or \"update I also know React\""
+        out = telegram_html(text)
+        self.assertIn("<b>Jobs</b>", out)
+        self.assertIn("<b>Headline:</b> UI &lt;designer&gt; &amp; dev", out)
+        self.assertIn("• Send <code>find</code> or <code>update I also know React</code>", out)
+        self.assertIn('"Hello there"', telegram_html('Say "Hello there"'))  # not a command, left alone
+        self.assertIn("*Jobs*", whatsapp_text(text))
+        self.assertEqual(plain_text("**Jobs**"), "Jobs")
+
+
 class AliceTest(AliceBase):
     async def test_onboarding_builds_profile(self):
         first = await self.say("hi")

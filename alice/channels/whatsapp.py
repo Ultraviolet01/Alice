@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 
 from ..config import settings
 from ..core import Alice
-from . import DeliveryError, split_message
+from . import DeliveryError, split_message, whatsapp_text
 
 log = logging.getLogger(__name__)
 GRAPH = "https://graph.facebook.com"
@@ -35,7 +35,7 @@ class WhatsApp:
         return {"Authorization": f"Bearer {settings.whatsapp_token}"}
 
     async def send(self, to: str, text: str) -> None:
-        for chunk in split_message(text, 4000):
+        for chunk in split_message(whatsapp_text(text), 4000):
             r = await self.client.post(
                 f"{self.base}/{settings.whatsapp_phone_number_id}/messages",
                 headers=self.headers,

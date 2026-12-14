@@ -8,9 +8,10 @@ from telegram.constants import ChatAction
 from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 from ..core import Alice
-from telegram.error import Forbidden, RetryAfter, TelegramError
+from telegram.constants import ParseMode
+from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
-from . import DeliveryError, split_message
+from . import DeliveryError, plain_text, split_message, telegram_html
 
 log = logging.getLogger(__name__)
 
@@ -26,13 +27,24 @@ COMMANDS = [
 ]
 
 
+async def send_formatted(bot, chat_id: int, text: str) -> None:
+    """Send with Telegram formatting; if Telegram can't parse it, send the plain text instead."""
+    for chunk in split_message(text, 3500):  # room for the HTML tags
+        try:
+            await bot.send_message(chat_id=chat_id, text=telegram_html(chunk), parse_mode=ParseMode.HTML,
+                                   disable_web_page_preview=True)
+        except BadRequest as e:
+            if "parse" not in str(e).lower() and "entit" not in str(e).lower():
+                raise
+            await bot.send_message(chat_id=chat_id, text=plain_text(chunk), disable_web_page_preview=True)
+
+
 def build_application(alice: Alice, token: str) -> Application:
     app = Application.builder().token(token).build()
 
     async def reply_all(update: Update, replies: list[str]) -> None:
         for reply in replies:
-            for chunk in split_message(reply, 4000):
-                await update.effective_chat.send_message(chunk, disable_web_page_preview=True)
+            await send_formatted(app.bot, update.effective_chat.id, reply)
 
     async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.message or not update.message.text:
@@ -86,13 +98,12 @@ async def set_commands(app: Application) -> None:
 
 def make_sender(app: Application):
     async def send(chat_id: str, text: str) -> None:
-        for chunk in split_message(text, 4000):
-            try:
-                await app.bot.send_message(chat_id=int(chat_id), text=chunk, disable_web_page_preview=True)
-            except Forbidden as e:  # the user blocked the bot or deleted the chat
-                raise DeliveryError(f"Telegram: {e}", permanent=True) from e
-            except RetryAfter as e:
-                raise DeliveryError(f"Telegram rate limit: {e}") from e
-            except TelegramError as e:
-                raise DeliveryError(f"Telegram: {e}") from e
+        try:
+            await send_formatted(app.bot, int(chat_id), text)
+        except Forbidden as e:  # the user blocked the bot or deleted the chat
+            raise DeliveryError(f"Telegram: {e}", permanent=True) from e
+        except RetryAfter as e:
+            raise DeliveryError(f"Telegram rate limit: {e}") from e
+        except TelegramError as e:
+            raise DeliveryError(f"Telegram: {e}") from e
     return send

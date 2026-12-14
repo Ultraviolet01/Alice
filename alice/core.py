@@ -77,20 +77,40 @@ ONBOARDING = [
 FORGET_ME = re.compile(r"^/?forget\s+me\b[\s!.,]*(?:please\s*)?(confirm)?[\s!.]*$", re.IGNORECASE)
 
 MENU = (
-    "Here's what I can do. Just type a command or tell me in your own words:\n\n"
-    "profile: see your tailored profile\n"
-    "find: find opportunities that match you (or \"find data analyst internship\")\n"
-    "proposal 2: write a proposal for job 2 from your last search (or paste any job description after \"proposal\")\n"
-    "daily 08:00: get matching opportunities every day at 8:00 (\"daily off\" to stop)\n"
-    "timezone Africa/Lagos: set your time zone\n"
-    "practice interview: practise an interview (also: client, salary, networking). \"end\" to finish\n"
-    "update I also know React: tell me something new about you\n"
-    "Send your CV (PDF or Word) any time and I'll update your profile from it\n"
-    "email 2: a cold email to the startup behind job 2 (I read their website first), or \"email acme.com\"\n"
-    "portfolio <link>: the link to your work that I put in your emails\n"
-    "applied 2: tell me you applied to job 2 (\"applied\" on its own lists what you've applied to)\n"
-    "privacy: what I keep about you and who processes it\n"
-    "reset (or \"forget me\"): delete everything I know about you"
+    "Here's everything I can do. Send a command, or just tell me in your own words.\n\n"
+    "**Jobs**\n"
+    "- \"find\": opportunities that match you, or a search like \"find data analyst internship\"\n"
+    "- \"daily 08:00\": matching jobs every morning at 8. \"daily off\" stops them\n"
+    "- \"applied 2\": tell me you applied to job 2\n\n"
+    "**Writing**\n"
+    "- \"proposal 2\": a proposal for job 2 from your last search\n"
+    "- \"email 2\": a cold email to the startup behind job 2, after I read their website\n"
+    "- \"portfolio\" and a link: the link I put in your emails\n\n"
+    "**Your profile**\n"
+    "- \"profile\": see your tailored profile\n"
+    "- \"update\" and something new, like \"update I also know React\"\n"
+    "- Send your CV (PDF or Word) any time and I'll refresh your profile\n\n"
+    "**Practice**\n"
+    "- \"practice interview\": a mock interview. Also client, salary or networking. \"end\" finishes\n\n"
+    "**Settings**\n"
+    "- \"timezone Africa/Lagos\": set your time zone\n"
+    "- \"privacy\": what I keep about you\n"
+    "- \"forget me\": delete everything I know about you"
+)
+
+# The short list after a new profile and in a greeting, so the next step isn't buried.
+NEXT_STEPS = (
+    "Want matching jobs every morning? Send \"daily 08:00\" (any time works).\n"
+    "Or send \"find\" to search right now.\n\n"
+    "You can also try \"proposal 2\", \"email 2\" or \"practice interview\". "
+    "Send \"help\" to see everything I can do."
+)
+QUICK = (
+    "- \"find\": jobs that match you\n"
+    "- \"proposal 2\" or \"email 2\": write to job 2 from your last search\n"
+    "- \"practice interview\": a mock interview\n"
+    "- \"profile\": your tailored profile\n\n"
+    "Send \"help\" to see everything."
 )
 
 PROFILE_KEYS = {"name", "background", "skills", "experience_level", "experience", "desired_roles",
@@ -270,8 +290,7 @@ class Alice:
             out.append("One more thing: tell me " + " and ".join(missing) +
                        ", e.g. \"update I'm in Lagos and want remote product design roles\".")
         if was_new:
-            out.append("Want matching opportunities every morning? Send \"daily 08:00\".\n"
-                       "Or send \"find\" to search right now.\n\n" + MENU)
+            out.append(NEXT_STEPS)
         else:
             out.append("Send \"find\" to see opportunities that match your updated profile.")
         return out
@@ -285,6 +304,8 @@ class Alice:
         arg = arg.strip()
         key = user["user_key"]
 
+        if cmd in ("start", "restart") and user["state"] == "onboarding" and user["profile"].get("name"):
+            return self._resume_onboarding(user)  # they already told me their name: don't ask again
         if cmd in ("start", "restart") and user["state"] in ("new", "onboarding"):
             return self._start_onboarding(user)
         if user["state"] == "new":
@@ -313,6 +334,8 @@ class Alice:
             if cmd not in ("menu", "help", "cancel"):
                 return await self._proposal(user, job_text=text)
 
+        if cmd in ("start", "hi", "hello", "hey") and not arg:
+            return [self._greeting(user)]
         if cmd in ("menu", "help", "start", "hi", "hello", "cancel"):
             return [MENU] if cmd != "cancel" else ["Okay, cancelled. " + MENU]
         if cmd == "profile":
@@ -346,6 +369,18 @@ class Alice:
         self.db.update_user(user["user_key"], state="onboarding", onboarding_step=0, profile={})
         return [ONBOARDING[0][1]]
 
+    def _resume_onboarding(self, user: dict[str, Any]) -> list[str]:
+        name = user["profile"].get("name") or "there"
+        step = max(1, min(user["onboarding_step"], len(ONBOARDING) - 1))
+        question = ONBOARDING[step][1].format(name=name)
+        question = re.sub(r"^(Nice to meet you, [^!]*! |Last one: )", "", question)
+        return [f"Hi {name}, welcome back! Let's pick up where we left off.\n\n" + question[0].upper() + question[1:]]
+
+    def _greeting(self, user: dict[str, Any]) -> str:
+        name = (user["profile"].get("name") or "").split(" ")[0]
+        hello = f"Hi {name}!" if name else "Hi!"
+        return f"{hello} What can I help you with today?\n\n" + QUICK
+
     async def _onboarding_answer(self, user: dict[str, Any], text: str) -> list[str]:
         step = user["onboarding_step"]
         profile = dict(user["profile"])
@@ -369,8 +404,7 @@ class Alice:
         return [
             "Thanks! Here's your tailored profile:",
             generated,
-            "Want matching opportunities every morning? Send \"daily 08:00\" (any time works).\n"
-            "Or send \"find\" to search right now.\n\n" + MENU,
+            NEXT_STEPS,
         ]
 
     async def _extract_profile(self, raw: dict[str, str]) -> dict[str, Any]:

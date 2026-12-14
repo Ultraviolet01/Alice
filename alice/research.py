@@ -27,9 +27,25 @@ import httpx
 
 MAX_BYTES = 400_000
 MAX_CHARS_PER_PAGE = 2500
-MAX_EXTRA_PAGES = 2
+MAX_EXTRA_PAGES = 6
+MAX_TOTAL_CHARS = 14_000
 MAX_REDIRECTS = 3
-USEFUL_PATH = re.compile(r"about|company|team|mission|story|who-we-are|product|platform|solutions|careers|jobs", re.I)
+# The parts of a startup's own site worth reading before writing to them, in order of use.
+SECTIONS: list[tuple[str, re.Pattern[str], str | None]] = [
+    ("about", re.compile(r"about|company|mission|story|who-we-are|our-why|manifesto", re.I), "/about"),
+    ("product", re.compile(r"product|platform|solution|feature|how-it-works|services|what-we-do", re.I), None),
+    ("customers", re.compile(r"customer|case-stud|clients|success-stor|testimonial|our-work|portfolio", re.I), None),
+    ("team", re.compile(r"team|people|leadership|founders", re.I), None),
+    ("careers", re.compile(r"career|jobs|join-us|hiring|work-with-us", re.I), "/careers"),
+    ("blog", re.compile(r"blog|news|press|changelog|updates|insights|stories", re.I), "/blog"),
+]
+USEFUL_PATH = re.compile("|".join(p.pattern for _, p, _ in SECTIONS), re.I)
+# Hosts that are job boards, applicant tracking systems or social sites, never the startup's own site.
+NOT_COMPANY = re.compile(
+    r"(^|\.)(remotive|arbeitnow|jooble|himalayas|remoteok|weworkremotely|linkedin|indeed|glassdoor|wellfound|"
+    r"angel|greenhouse|lever|ashbyhq|workable|bamboohr|recruitee|teamtailor|smartrecruiters|breezy|jobvite|"
+    r"workday|myworkdayjobs|personio|twitter|x|facebook|instagram|youtube|tiktok|medium|github|google|apple|"
+    r"bit|t|wa|notion|typeform|forms)\.[a-z.]+$", re.I)
 URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"'()]+|\b(?:[a-z0-9-]+\.)+(?:com|io|co|ai|app|dev|org|net|tech|xyz|so|me|africa|ng|uk|de|edu|info|biz|site|online|store|design|studio|page|link|tv|us|ca|in|ke|gh|za)(?:/[^\s<>\"'()]*)?", re.I)
 
 
@@ -117,6 +133,8 @@ class Page:
     title: str
     text: str
     links: list[str] = field(default_factory=list)  # the site's own about/team/product/careers pages
+    outside: list[tuple[str, str]] = field(default_factory=list)  # links to other sites, with their text
+    section: str = ""  # home, about, product, customers, team, careers, blog or listing
 
 
 @dataclass
@@ -126,7 +144,19 @@ class Research:
 
     @property
     def text(self) -> str:
-        return "\n\n".join(f"PAGE: {p.url}\nTITLE: {p.title}\n{p.text}" for p in self.pages)
+        out, total = [], 0
+        for p in self.pages:
+            block = f"PAGE ({p.section or 'page'}): {p.url}\nTITLE: {p.title}\n{p.text}"
+            if total + len(block) > MAX_TOTAL_CHARS:
+                block = block[: max(0, MAX_TOTAL_CHARS - total)]
+            if block:
+                out.append(block)
+                total += len(block)
+        return "\n\n".join(out)
+
+    @property
+    def site_pages(self) -> list[Page]:
+        return [p for p in self.pages if p.section != "listing"]
 
     def read_list(self) -> str:
         return ", ".join(short_url(p.url) for p in self.pages)
@@ -195,31 +225,88 @@ class Researcher:
             if not text.strip():
                 return None
             links = [urljoin(url, h) for h, t in parser.links if USEFUL_PATH.search(h + " " + t)]
-            return Page(url=url, title=re.sub(r"\s+", " ", parser.title).strip(), text=text, links=links)
+            outside = [(urljoin(url, h), t) for h, t in parser.links
+                       if urlsplit(urljoin(url, h)).scheme in ("http", "https")
+                       and urlsplit(urljoin(url, h)).hostname != urlsplit(url).hostname]
+            return Page(url=url, title=re.sub(r"\s+", " ", parser.title).strip(), text=text, links=links,
+                        outside=outside)
         return None
 
     async def research(self, site: str | None, listing: str | None = None) -> Research:
-        """Read the company site (home page plus up to two useful pages) and the job listing."""
+        """Read the startup's own site in depth (home page, then about, product, customers, team,
+        careers and blog pages, at most one of each) and the job listing."""
         out = Research()
         if site:
             home = await self.fetch(site)
             if home is None:
                 out.failed.append(site)
             else:
+                home.section = "home"
                 out.pages.append(home)
-                host = urlsplit(home.url).hostname
-                seen = {home.url.rstrip("/")}
-                for link in home.links:
-                    if len(out.pages) > MAX_EXTRA_PAGES:
-                        break
-                    if urlsplit(link).hostname != host or link.split("#")[0].rstrip("/") in seen:
-                        continue
-                    seen.add(link.split("#")[0].rstrip("/"))
-                    page = await self.fetch(link.split("#")[0])
-                    if page:
-                        out.pages.append(page)
+                for page in await self._sections(home):
+                    out.pages.append(page)
         if listing:
             page = await self.fetch(listing)
             if page:
+                page.section = "listing"
                 out.pages.append(page)
         return out
+
+    async def _sections(self, home: Page) -> list[Page]:
+        host = urlsplit(home.url).hostname
+        root = f"{urlsplit(home.url).scheme}://{host}"
+        seen = {home.url.split("#")[0].rstrip("/")}
+        picks: list[tuple[str, str]] = []
+        for name, pattern, fallback in SECTIONS:
+            choice = None
+            for link in home.links:
+                clean = link.split("#")[0].rstrip("/")
+                if urlsplit(clean).hostname != host or clean in seen:
+                    continue
+                if pattern.search(urlsplit(clean).path):
+                    choice = clean
+                    break
+            if choice is None and fallback:
+                choice = root + fallback
+                if choice in seen:
+                    choice = None
+            if choice:
+                seen.add(choice)
+                picks.append((name, choice))
+        picks = picks[:MAX_EXTRA_PAGES]
+        pages = await asyncio.gather(*(self.fetch(url) for _, url in picks))
+        out = []
+        for (name, _), page in zip(picks, pages):
+            if page and urlsplit(page.url).hostname == host and page.url.rstrip("/") != home.url.rstrip("/"):
+                page.section = name
+                out.append(page)
+        return out
+
+    async def find_site(self, job: dict) -> str | None:
+        """The startup's own website, from the job's details or its listing page. None if unsure."""
+        company = (job.get("company") or "").lower()
+        slug = re.sub(r"\b(inc|ltd|llc|limited|gmbh|corp|co|technologies|technology|labs|hq|group)\b", "", company)
+        slug = re.sub(r"[^a-z0-9]", "", slug)
+        if len(slug) < 3:
+            return None
+
+        def pick(candidates: list[tuple[str, str]]) -> str | None:
+            for url, text in candidates:
+                host = (urlsplit(url).hostname or "").lower()
+                if not host or NOT_COMPANY.search(host):
+                    continue
+                label = re.sub(r"[^a-z0-9]", "", host.removeprefix("www.").split(".")[0])
+                if label and (label == slug or slug.startswith(label) and len(label) >= 4
+                              or label.startswith(slug)):
+                    return f"https://{host}"
+            return None
+
+        found = pick([(u, "") for u in find_urls(job.get("description") or "")])
+        if found:
+            return found
+        if job.get("url"):
+            page = await self.fetch(job["url"])
+            if page:
+                return pick(page.outside)
+        return None
+

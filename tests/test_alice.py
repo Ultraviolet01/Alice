@@ -177,6 +177,10 @@ class FakeLLM(LLM):
             self.calls.append("proposal")
             self.last_writing = messages[1]["content"]
             return getattr(self, "proposal_text", "Dear team, I'd love to join.\nTips:\n- Add a portfolio link")
+        if system == prompts.RESEARCH_BRIEF:
+            self.calls.append("brief")
+            self.last_brief_input = messages[1]["content"]
+            return json.dumps(getattr(self, "brief", {}))
         if system == prompts.COLD_EMAIL:
             self.last_writing = messages[1]["content"]
             if len(messages) > 2:
@@ -959,6 +963,21 @@ ACME_HOME = b"""<html><head><title>Acme | Payments for small shops</title>
 <p>Over 2,000 shops in three cities use Acme to take payments without a terminal.</p>
 <a href="/about">About us</a> <a href="/careers">Careers</a> <a href="https://elsewhere.io/about">Partner</a>
 <a href="/blog/post-1">Blog</a></body></html>"""
+DEEP_HOME = b"""<html><head><title>Deep | Farm data</title></head><body>
+<h1>Weather and price alerts for farmers</h1><p>Deep sends farmers daily weather and market price alerts by SMS.</p>
+<a href="/about-us">Our story</a> <a href="/product">How it works</a> <a href="/customers">Customers</a>
+<a href="/team">Team</a> <a href="/careers">Join us</a> <a href="/blog">Blog</a> <a href="/pricing">Pricing</a>
+<a href="/legal/terms">Terms</a></body></html>"""
+DEEP_PAGES = {
+    "/about-us": b"<html><head><title>Our story</title></head><body><p>We began in a cassava market and now serve 40,000 farmers.</p></body></html>",
+    "/product": b"<html><head><title>Product</title></head><body><p>Farmers get an SMS each morning with rain chances and the day's crop prices.</p></body></html>",
+    "/customers": b"<html><head><title>Customers</title></head><body><p>Cooperatives use Deep to plan harvests and sell at better prices.</p></body></html>",
+    "/team": b"<html><head><title>Team</title></head><body><p>Our small team of engineers and agronomists works remotely.</p></body></html>",
+    "/careers": b"<html><head><title>Careers</title></head><body><p>We are hiring a product designer to redesign our farmer dashboard. Write to jobs@deep.io.</p></body></html>",
+    "/blog": b"<html><head><title>Blog</title></head><body><p>We just launched voice alerts in three local languages for farmers who can't read SMS.</p></body></html>",
+}
+ACME_LISTING = b"""<html><head><title>Product Designer at Acme</title></head><body><p>Acme is hiring a product designer.</p>
+<a href="https://www.linkedin.com/company/acme">LinkedIn</a> <a href="https://www.acme.io/">Company website</a></body></html>"""
 ACME_ABOUT = b"<html><head><title>About Acme</title></head><body><p>We started Acme in 2024 to help market traders get paid.</p></body></html>"
 ACME_CAREERS = b"<html><head><title>Careers</title></head><body><p>We are hiring designers who love simple, fast mobile flows.</p></body></html>"
 LISTING = b"<html><head><title>Junior UI Designer at Brightlabs</title></head><body><p>Brightlabs builds learning apps for teens across Africa.</p></body></html>"
@@ -966,7 +985,7 @@ LISTING = b"<html><head><title>Junior UI Designer at Brightlabs</title></head><b
 PUBLIC_IP = "93.184.216.34"
 HOSTS = {"acme.io": PUBLIC_IP, "www.acme.io": PUBLIC_IP, "remotive.com": PUBLIC_IP,
          "brightlabs.example": PUBLIC_IP, "intranet.io": "10.0.0.7", "jump.io": PUBLIC_IP,
-         "elsewhere.io": PUBLIC_IP}
+         "elsewhere.io": PUBLIC_IP, "deep.io": PUBLIC_IP, "www.linkedin.com": PUBLIC_IP}
 
 
 def fake_resolve(host):
@@ -987,6 +1006,11 @@ def site_transport(calls):
             if path in pages:
                 return httpx.Response(200, content=pages[path], headers=html)
             return httpx.Response(404)
+        if host == "deep.io":
+            page = DEEP_HOME if path == "/" else DEEP_PAGES.get(path)
+            return httpx.Response(200, content=page, headers=html) if page else httpx.Response(404)
+        if host == "remotive.com" and path.startswith("/acme"):
+            return httpx.Response(200, content=ACME_LISTING, headers=html)
         if host == "remotive.com":
             return httpx.Response(200, content=LISTING, headers=html)
         if host == "jump.io":
@@ -1082,6 +1106,72 @@ class EmailTest(AliceBase):
         self.assertIn("couldn't open nosuchstartup.io", reply)
         self.assertIn("won't make it up", reply)
         self.assertNotIn("email", self.llm.calls)
+
+    async def test_deep_research_reads_each_part_of_the_site(self):
+        await self.onboard()
+        await self.say("portfolio github.com/tolu")
+        await self.say("email deep.io")
+        read = [c.replace("https://deep.io", "") for c in self.site_calls]
+        for path in ("", "/about-us", "/product", "/customers", "/team", "/careers", "/blog"):
+            self.assertIn(path, read)
+        self.assertNotIn("/pricing", read)                        # pricing and legal pages aren't worth reading
+        self.assertNotIn("/legal/terms", read)
+        for fact in ("cassava market", "rain chances", "Cooperatives", "agronomists", "dashboard", "voice alerts"):
+            self.assertIn(fact, self.llm.last_brief_input)        # studied before writing
+            self.assertIn(fact, self.llm.last_writing)            # and the writer sees the pages too
+        self.assertIn("PAGE (careers): https://deep.io/careers", self.llm.last_writing)
+        self.assertEqual(self.llm.calls[-2:], ["brief", "email"])
+
+    async def test_brief_matches_the_cv_and_is_shown_before_the_email(self):
+        await self.onboard()
+        await self.say("portfolio github.com/tolu")
+        self.llm.brief = {
+            "what_they_do": "Deep sends farmers daily weather and price alerts by SMS.",
+            "details": ["Serves 40,000 farmers", "Launched voice alerts in three local languages"],
+            "needs": ["A product designer to redesign the farmer dashboard"],
+            "hooks": ["Voice alerts for farmers who can't read SMS"],
+            "matches": [{"they_need": "Redesign the farmer dashboard", "you_have": "Redesigned a fintech app in Figma"},
+                        {"they_need": "bad", "you_have": ""}],
+            "gaps": ["Experience with SMS products"],
+            "contact": "jobs@deep.io or ceo@madeup.io",
+        }
+        replies = await self.say("email deep.io")
+        summary, email = replies[0], replies[1]
+        self.assertIn("What I learned about deep.io from 7 pages of their site:", summary)
+        self.assertIn("How your CV fits:", summary)
+        self.assertIn("- Redesign the farmer dashboard: Redesigned a fintech app in Figma", summary)
+        self.assertIn("not in your profile yet): Experience with SMS products", summary)
+        self.assertNotIn("Who to send it to", summary)            # a made-up address drops the contact line
+        self.assertIn("Your cold email to deep.io", email)
+        self.assertIn("Match: they need Redesign the farmer dashboard; the user has Redesigned a fintech app", self.llm.last_writing)
+        self.assertIn("Hook: Voice alerts", self.llm.last_writing)
+        self.assertNotIn("you_have", summary)
+
+    async def test_brief_keeps_a_contact_found_on_the_site(self):
+        await self.onboard()
+        await self.say("portfolio github.com/tolu")
+        self.llm.brief = {"what_they_do": "Farm alerts.", "contact": "Hiring team at jobs@deep.io"}
+        summary = (await self.say("email deep.io"))[0]
+        self.assertIn("Who to send it to: Hiring team at jobs@deep.io", summary)
+
+    async def test_finds_the_startups_site_from_the_job_listing(self):
+        await self.onboard()
+        await self.say("portfolio github.com/tolu")
+        job = {"id": "r1", "title": "Product Designer", "company": "Acme Inc", "location": "Remote",
+               "url": "https://remotive.com/acme-product-designer", "source": "Remotive", "description": "Design."}
+        self.db.update_user("telegram:1", last_results=[job])
+        replies = await self.say("email 1")
+        self.assertIn("Your cold email to Acme Inc", replies[0])  # no question about the website
+        self.assertIn("I found their website from the job listing: acme.io", replies[1])
+        self.assertIn("market traders", self.llm.last_writing)    # it read Acme's own about page
+        self.assertFalse(any("linkedin" in c for c in self.site_calls))
+
+    async def test_wont_guess_a_site_for_a_different_company(self):
+        self.assertIsNone(await self.researcher.find_site(
+            {"company": "Brightlabs", "url": "https://remotive.com/acme-product-designer", "description": ""}))
+        self.assertEqual(await self.researcher.find_site(
+            {"company": "Deep", "url": "", "description": "Apply at https://deep.io/careers or on linkedin.com"}),
+            "https://deep.io")
 
     async def test_private_addresses_and_redirects_are_not_opened(self):
         self.assertIsNone(await self.researcher.fetch("http://intranet.io/"))

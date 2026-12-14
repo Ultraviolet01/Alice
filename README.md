@@ -16,7 +16,7 @@ Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free ti
 | Tailored profile | `profile` shows a headline, About section, key skills, highlights, roles to target and next steps. `profile redo` rewrites it. |
 | Opportunity search | `find` or `find data analyst internship`. Real listings from job APIs, ranked for the user, each with why it fits and the apply link. |
 | Custom proposals | `proposal 2` writes one for job 2 from the last search. `proposal` then paste any job or gig description. |
-| Cold emails to startups | `email 2` writes one to the startup behind job 2, `email acme.com` to any startup. Alice reads the startup's own website first, and puts the user's portfolio link in (`portfolio github.com/you`, or `no portfolio`). |
+| Cold emails to startups | `email 2` writes one to the startup behind job 2, `email acme.com` to any startup. Alice studies the startup's own website first (about, product, customers, team, careers, blog) and matches your CV to what they need, and puts the user's portfolio link in (`portfolio github.com/you`, or `no portfolio`). |
 | Daily updates | `daily 08:00` (or `daily 7:30pm`), `daily off`, `timezone Africa/Lagos`. Only new jobs are sent; nothing repeats. |
 | Check-ins | The day after Alice sends jobs, it asks whether the user applied (`applied 1 3` or `none`). A few hours after a proposal or practice session, it asks how it went. `applied` lists what they've applied to. |
 | Conversation practice | `practice interview`, `practice client`, `practice salary`, `practice networking`. One coaching tip per turn, then a score and feedback on `end`. |
@@ -53,14 +53,18 @@ WhatsApp (webhook) ─┘                ├─ CV reader: PDF and Word
   daily updates get the question inside the update instead of a second message. On WhatsApp, where
   Alice can't message first after 24 hours, it asks when the user next writes. Answers are recorded
   as applications; an unanswered follow-up is dropped after 3 days. These messages need no LLM call.
-- **Cold emails.** Before writing, Alice reads the startup's own website: the home page and up to
-  two of its own about, team, product or careers pages, plus the job listing when the email is
-  about a listed job. It asks for the website if it doesn't have one (`skip` writes from the
-  listing only), and tells the user which pages it read. The model may only use facts from those
-  pages and the user's profile. This is free (no search API), so it can't read news, funding,
-  LinkedIn or reviews, or pages that need JavaScript. If it can't open the site and there's no job
-  listing, it doesn't write the email rather than make things up. Addresses typed by users are
-  only opened over http(s) on public hosts (private, local and reserved networks are refused, after
+- **Cold emails.** Before writing, Alice studies the startup on its own website: the home page,
+  then one page each for about, product, customers, team, careers and blog (up to 7 pages), plus
+  the job listing. For a listed job it finds the startup's site from the listing itself (a link
+  whose address matches the company name, never a job board or LinkedIn) and says so; otherwise it
+  asks for the website (`skip` writes from the listing only). A first model call turns what it
+  read into a brief: what they do, what they need, specific facts to open with, and how the user's
+  real CV skills match those needs (plus gaps). The user sees that brief, then the email written
+  from it. The model may only use facts from those pages and the user's profile. This is free (no
+  search API), so it can't read news, funding, LinkedIn or reviews, or pages that need JavaScript.
+  If it can't open the site and there's no job listing, it doesn't write the email rather than make
+  things up. Addresses typed by users or found in listings are only opened over http(s) on public
+  hosts (private, local and reserved networks are refused, after
   every redirect too), with size and time limits.
 - **Writing rules, checked in code.** Every email and proposal follows these rules, which are in the
   prompt and then enforced on the text: Nigeria is never mentioned (Alice asks the model to rewrite
@@ -156,7 +160,7 @@ Telegram has no such limit, so it is the main channel for daily updates.
 python -m unittest discover -s tests -v
 ```
 
-66 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+71 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
 Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
 ranking and type filtering, proposals, cold emails (website research, the writing rules, portfolio links, refused private addresses), the agent's actions and memory, practice sessions, daily
 scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), check-ins (timing, answers, one message a day), reset and retention,

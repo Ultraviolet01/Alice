@@ -552,6 +552,15 @@ class Alice:
 
     async def _email_next(self, user: dict[str, Any], pending: dict[str, Any]) -> list[str]:
         key = user["user_key"]
+        if not pending.get("site") and not pending.get("site_skipped") and pending.get("job") \
+                and not pending.get("site_looked"):
+            pending["site_looked"] = True
+            try:
+                found = await self.research.find_site(pending["job"])
+            except Exception:  # finding the site is a bonus; asking is the fallback
+                found = None
+            if found:
+                pending["site"], pending["site_found"] = found, True
         if not pending.get("site") and not pending.get("site_skipped"):
             company = (pending.get("job") or {}).get("company") or "the startup"
             self.db.update_user(key, state="awaiting_email", pending={**pending, "need": "site"})
@@ -615,11 +624,20 @@ class Alice:
                     "won't make it up. Check the address, or send \"email\" with a few lines about what they do."]
         research = found.text or "(I couldn't read their website.)"
         portfolio = user["profile"].get("portfolio") or None
+        brief = await self._research_brief(user, company, research, about_job)
         text = await self._write(prompts.COLD_EMAIL, (
             f"USER PROFILE:\n{profile_brief(user['profile'])}\n\n{self._portfolio_line(user, email=True)}\n\n"
-            f"STARTUP: {company}\n\nCOMPANY RESEARCH:\n{research}\n\n{about_job}"),
+            f"STARTUP: {company}\n\nRESEARCH BRIEF:\n{brief_for_writer(brief)}\n\n"
+            f"COMPANY RESEARCH:\n{research}\n\n{about_job}"),
             portfolio=portfolio, allowed=[], known_text=research + about_job)
+        out = []
+        summary = brief_for_user(brief, company, len(found.site_pages))
+        if summary:
+            out.append(summary)
         notes = []
+        if pending.get("site_found") and found.site_pages:
+            notes.append(f"I found their website from the job listing: {short_url(site)}. If that's the wrong "
+                         "company, send \"email\" with the right site.")
         if found.pages:
             notes.append(f"I read: {found.read_list()}. Check anything specific I mention before you send it.")
         if found.failed:
@@ -632,7 +650,20 @@ class Alice:
         about = ({"id": job.get("id"), "title": job["title"], "company": job["company"], "url": job["url"]}
                  if job else None)
         self._followup_action(user, {"kind": "proposal", "what": "email to", "label": company, "job": about})
-        return [f"Your cold email to {company}:\n\n{text}", "\n".join(notes)]
+        return out + [f"Your cold email to {company}:\n\n{text}", "\n".join(notes)]
+
+    async def _research_brief(self, user: dict[str, Any], company: str, research: str,
+                              about_job: str) -> dict[str, Any]:
+        """Study what Alice read about the startup and match it to the user's CV. Empty if it fails."""
+        try:
+            data = await self.llm.chat_json([
+                {"role": "system", "content": prompts.RESEARCH_BRIEF},
+                {"role": "user", "content": f"USER PROFILE:\n{profile_brief(user['profile'])}\n\nSTARTUP: {company}"
+                                            f"\n\nCOMPANY RESEARCH:\n{research}\n\n{about_job}"},
+            ], temperature=0.2, max_tokens=900)
+        except LLMError:
+            return {}
+        return clean_brief(data, research + "\n" + about_job)
 
 
     # ------------------------------------------------------------ daily updates
@@ -1023,3 +1054,72 @@ class Alice:
         elif action == "set_daily":
             out.append(self._set_daily(user, str(args.get("time") or "")))
         return out or ["I'm here to help with your career. Type \"menu\" to see what I can do."]
+
+
+# --------------------------------------------------------------- research brief
+def _strs(value: Any, n: int, size: int = 220) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [re.sub(r"\s+", " ", v).strip()[:size] for v in value if isinstance(v, str) and v.strip()][:n]
+
+
+def clean_brief(data: dict[str, Any], known_text: str) -> dict[str, Any]:
+    """Keep only well-formed parts of the model's brief; drop links and addresses Alice didn't read."""
+    if not isinstance(data, dict):
+        return {}
+    brief: dict[str, Any] = {
+        "what_they_do": re.sub(r"\s+", " ", str(data.get("what_they_do") or "")).strip()[:300],
+        "details": _strs(data.get("details"), 4),
+        "needs": _strs(data.get("needs"), 3),
+        "hooks": _strs(data.get("hooks"), 2),
+        "gaps": _strs(data.get("gaps"), 2),
+        "matches": [],
+        "contact": "",
+    }
+    for m in data.get("matches") or []:
+        if isinstance(m, dict) and m.get("they_need") and m.get("you_have"):
+            brief["matches"].append({"they_need": str(m["they_need"]).strip()[:200],
+                                     "you_have": str(m["you_have"]).strip()[:200]})
+        if len(brief["matches"]) == 3:
+            break
+    contact = re.sub(r"\s+", " ", str(data.get("contact") or "")).strip()[:160]
+    if contact and all(addr.lower() in known_text.lower() for addr in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", contact)):
+        brief["contact"] = contact
+    for key in ("details", "needs", "hooks", "gaps"):
+        brief[key] = [strip_unknown_links(v, [], known_text) for v in brief[key]]
+    brief["what_they_do"] = strip_unknown_links(brief["what_they_do"], [], known_text)
+    return brief if any(brief[k] for k in ("what_they_do", "details", "needs", "matches")) else {}
+
+
+def brief_for_writer(brief: dict[str, Any]) -> str:
+    if not brief:
+        return "(none: work from the company research)"
+    lines = [f"What they do: {brief['what_they_do']}"] if brief.get("what_they_do") else []
+    for key, label in (("details", "Detail"), ("needs", "They need"), ("hooks", "Hook")):
+        lines += [f"{label}: {v}" for v in brief.get(key, [])]
+    lines += [f"Match: they need {m['they_need']}; the user has {m['you_have']}" for m in brief.get("matches", [])]
+    if brief.get("contact"):
+        lines.append(f"Who to address: {brief['contact']}")
+    return "\n".join(lines)
+
+
+def brief_for_user(brief: dict[str, Any], company: str, pages: int) -> str:
+    """What Alice learned about the startup and how the user's CV fits, shown before the email."""
+    if not brief:
+        return ""
+    head = f"What I learned about {company}" + (f" from {pages} page{'s' if pages != 1 else ''} of their site:"
+                                               if pages else " from the job listing:")
+    lines = [head]
+    if brief.get("what_they_do"):
+        lines.append(brief["what_they_do"])
+    lines += [f"- {v}" for v in brief.get("details", [])[:3]]
+    if brief.get("needs"):
+        lines.append("What they need: " + "; ".join(brief["needs"]))
+    if brief.get("matches"):
+        lines.append("\nHow your CV fits:")
+        lines += [f"- {m['they_need']}: {m['you_have']}" for m in brief["matches"]]
+    if brief.get("gaps"):
+        lines.append("\nThey also ask for (not in your profile yet): " + "; ".join(brief["gaps"]))
+    if brief.get("contact"):
+        lines.append(f"\nWho to send it to: {brief['contact']}")
+    return fix_dashes("\n".join(lines))

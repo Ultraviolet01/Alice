@@ -468,7 +468,14 @@ class JobSearch:
             jobs += await self.arbeitnow()
         if "jooble" in settings.job_sources:
             # Jooble searches server-side; use the top few terms as keywords.
-            jobs += await self.jooble(" ".join(terms[:3]) or "graduate", location)
+            words = " ".join(terms[:3]) or "graduate"
+            found = await self.jooble(words, location)
+            city, country = place_of(profile)
+            if city and country and len(found) < 8:
+                found += await self.jooble(words, country)  # few jobs in their city: look across the country
+            if len(found) < 5 and len(terms) > 1:
+                found += await self.jooble(terms[0], country or location)  # fewer words, more results
+            jobs += found
         if "himalayas" in settings.job_sources:
             jobs += await self.himalayas(terms[0] if terms else "entry level", country_of(location))
         if "remoteok" in settings.job_sources:
@@ -572,9 +579,58 @@ JOOBLE_COUNTRY = {"ng": "Nigeria", "gh": "Ghana", "ke": "Kenya", "za": "South Af
                   "us": "United States", "ca": "Canada", "de": "Germany", "in": "India", "eg": "Egypt"}
 
 
+GENERIC_WORDS_RE = re.compile(r"\b(?:jobs?|opportunit(?:y|ies)|openings?|vacanc(?:y|ies)|positions?|roles?|"
+                              r"show me|find me|any|some)\b", re.I)
+
+
 def strip_place_words(query: str) -> str:
-    """'local designer jobs' -> 'designer jobs': where to work is a filter, not a search word."""
-    return re.sub(r"\s+", " ", PLACE_WORDS_RE.sub(" ", query or "")).strip(" ,.-")
+    """'local designer jobs' -> 'designer': where to work is a filter, not a search word, and
+    'jobs' says nothing about which jobs."""
+    q = PLACE_WORDS_RE.sub(" ", query or "")
+    q = GENERIC_WORDS_RE.sub(" ", q)
+    return re.sub(r"\s+", " ", q).strip(" ,.-")
+
+
+# Cities people often name without a country. Lower case -> country.
+KNOWN_CITIES = {c: "Nigeria" for c in (
+    "lagos", "abuja", "ibadan", "ilorin", "kano", "kaduna", "port harcourt", "benin city", "enugu", "abeokuta",
+    "jos", "owerri", "uyo", "calabar", "akure", "osogbo", "ado ekiti", "onitsha", "warri", "asaba", "awka",
+    "ikeja", "lekki", "yaba", "victoria island", "ogbomoso", "ife", "ile-ife", "zaria", "maiduguri", "sokoto",
+    "makurdi", "lokoja", "minna", "bauchi", "yola", "abakaliki", "umuahia", "gombe", "jalingo", "lafia")}
+KNOWN_CITIES.update({"accra": "Ghana", "kumasi": "Ghana", "nairobi": "Kenya", "mombasa": "Kenya",
+                     "johannesburg": "South Africa", "cape town": "South Africa", "kigali": "Rwanda",
+                     "kampala": "Uganda", "dar es salaam": "Tanzania", "cairo": "Egypt", "london": "United Kingdom",
+                     "manchester": "United Kingdom", "dubai": "United Arab Emirates", "toronto": "Canada",
+                     "new york": "United States", "berlin": "Germany", "paris": "France", "amsterdam": "Netherlands"})
+
+PLACE_IN_QUERY_RE = re.compile(r"\b(?:in|near|around|within)\s+([a-z][a-z .'-]*?)(?:\s*,\s*([a-z][a-z .'-]*?))?\s*[.?!]*$",
+                               re.I)
+
+
+def place_in_query(query: str, profile: dict[str, Any] | None = None) -> tuple[str, str, str]:
+    """'data jobs in Ibadan' -> ('Ibadan', 'Nigeria', 'data jobs'). ('', '', query) when no place is named.
+
+    A word after "in" counts as a place only when it is a country, a city I know, their own
+    city, or written with a capital letter, so "jobs in marketing" stays a search for marketing."""
+    m = PLACE_IN_QUERY_RE.search(query or "")
+    if not m:
+        return "", "", query
+    first, second = m.group(1).strip(), (m.group(2) or "").strip()
+    if re.fullmatch(r"(?:my (?:area|city|country)|me)", first, re.I):
+        return "", "", query
+    own_city, own_country = place_of(profile or {})
+    rest = (query[:m.start()]).strip(" ,.-")
+    if second:
+        country = country_name(second) or second.title()
+        return first.title() if first.islower() else first, country, rest
+    if country_name(first):
+        return "", country_name(first), rest
+    known = KNOWN_CITIES.get(first.lower())
+    if known or (own_city and first.lower() == own_city.lower()) or first[:1].isupper():
+        city = first.title() if first.islower() else first
+        country = known or (own_country if own_city and first.lower() == own_city.lower() else "") or own_country
+        return city, country, rest
+    return "", "", query
 
 
 def country_name(text: str) -> str:
@@ -786,11 +842,14 @@ def score_job(job: Job, terms: list[str], profile: dict[str, Any]) -> float:
 
 RANK_PROMPT = """You help a young job seeker pick opportunities. You get their profile and a numbered list of real job listings.
 Pick the best {n} for this person (fewer if few fit). Only use numbers from the list. Never invent jobs, companies or links.
+If there is a SEARCH, it is what they asked for right now: pick jobs that match it first, then use the profile to choose between them.
 For each pick write "why": one short, specific sentence (max 25 words) on why it fits them, mentioning their skills or goals.
+Write "why" to the person as "you" and "your". Never use their name, "he", "she", "his" or "her". Don't say a job is
+remote unless the listing says so. No dashes.
 Reply with JSON only: {{"picks": [{{"n": <number>, "why": "<sentence>"}}]}}"""
 
 
-async def rank_jobs(llm: LLM, profile: dict[str, Any], jobs: list[Job], n: int = 5) -> list[Job]:
+async def rank_jobs(llm: LLM, profile: dict[str, Any], jobs: list[Job], n: int = 5, query: str = "") -> list[Job]:
     """Let the LLM choose and explain from the shortlist. Falls back to keyword order."""
     shortlist = jobs[:12]
     if not shortlist:
@@ -804,7 +863,9 @@ async def rank_jobs(llm: LLM, profile: dict[str, Any], jobs: list[Job], n: int =
     try:
         data = await llm.chat_json([
             {"role": "system", "content": RANK_PROMPT.format(n=n)},
-            {"role": "user", "content": f"PROFILE:\n{profile_brief(profile)}\n\nLISTINGS:\n{listing}"},
+            {"role": "user", "content": f"PROFILE:\n{profile_brief(profile)}\n\n"
+                                        + (f"SEARCH: {what}\n\n" if (what := strip_place_words(query)) else "")
+                                        + f"LISTINGS:\n{listing}"},
         ], temperature=0.2, max_tokens=700)
     except LLMError:
         return shortlist[:n]
@@ -816,7 +877,7 @@ async def rank_jobs(llm: LLM, profile: dict[str, Any], jobs: list[Job], n: int =
             continue
         if 0 <= idx < len(shortlist) and shortlist[idx] not in picked:
             job = shortlist[idx]
-            job.why = str(p.get("why", ""))[:200]
+            job.why = re.sub(r"\s*[\u2014\u2013]\s*", ", ", str(p.get("why", "")))[:200]
             picked.append(job)
         if len(picked) >= n:
             break
@@ -835,9 +896,35 @@ def profile_brief(profile: dict[str, Any]) -> str:
     return "\n".join(lines) or "(no profile yet)"
 
 
-def format_job(i: int, job: Job) -> str:
+def short_title(title: str, limit: int = 80) -> str:
+    """'Engineer, Designer, Marketer, ...' posts can name many roles: keep the first few."""
+    if len(title) <= limit:
+        return title
+    parts = [p.strip() for p in title.split(",")]
+    out = parts[0]
+    for p in parts[1:]:
+        if len(out) + len(p) + 2 > limit - 12:
+            break
+        out += ", " + p
+    if out == title:
+        return title[:limit - 3].rstrip() + "..."
+    return out + " and more" if len(out) < len(title) else out
+
+
+def short_location(location: str, country: str = "") -> str:
+    """A list of 200 countries reads as noise: say how many, and whether theirs is one."""
+    parts = [p.strip() for p in location.split(",") if p.strip()]
+    if len(parts) <= 6 and len(location) <= 90:
+        return location
+    if country and any(country.lower() == p.lower() for p in parts):
+        return f"{len(parts)} countries, including {country}"
+    return f"{len(parts)} countries" if len(parts) > 6 else location[:87].rstrip(", ") + "..."
+
+
+def format_job(i: int, job: Job, country: str = "") -> str:
     # Where the work happens goes in the title, so it's the first thing people see about each job.
-    lines = [f"**Job {i}: {job.title} ({work_mode(job)})**", f"   {job.company} · {job.location}"]
+    lines = [f"**Job {i}: {short_title(job.title)} ({work_mode(job)})**",
+             f"   {job.company} · {short_location(job.location, country)}"]
     extra = " · ".join(x for x in (job.job_type, job.salary, f"posted {job.posted}" if job.posted else "") if x)
     if extra:
         lines.append(f"   {extra}")

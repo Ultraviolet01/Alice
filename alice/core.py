@@ -13,7 +13,7 @@ from .config import settings
 from .db import DB
 from .llm import LLM, LLMError
 from .resume import ResumeError, extract_text
-from .opportunities import (Job, JobSearch, country_name, format_job, place_of, profile_brief, rank_jobs,
+from .opportunities import (Job, JobSearch, country_name, format_job, place_in_query, place_of, profile_brief, rank_jobs,
                             remote_wanted, strip_place_words)
 from .research import Researcher, find_urls, short_url
 from .writing import (drop_banned_sentences, ensure_portfolio, fix_dashes, mentions_banned, pick_portfolio,
@@ -104,6 +104,10 @@ MENU = (
 )
 
 # The short note after a new profile, so the next step isn't buried.
+# "which jobs did you show me last?", "send the list again"
+LAST_LIST_RE = re.compile(r"\b(?:which|what|show|send|see|repeat|resend)\b.*\b(?:jobs?|list)\b.*"
+                          r"\b(?:last|again|before|earlier|showed|sent|gave)\b|\blast (?:jobs?|list)\b", re.I)
+
 NEXT_STEPS = (
     "What next? Send \"find\" to see jobs that match you now, or \"daily 08:00\" to get new matches "
     "every morning.\n\nSend \"help\" any time to see everything I can do."
@@ -405,7 +409,17 @@ class Alice:
             return [self._set_timezone(user, arg)]
         if cmd == "practice":
             return await self._start_practice(user, arg)
+        if LAST_LIST_RE.search(text):
+            return [self._last_list(user)]
         return await self._agent(user, text)
+
+    def _last_list(self, user: dict[str, Any]) -> str:
+        jobs = [Job.from_dict(j) for j in user["last_results"]]
+        if not jobs:
+            return "I haven't shown you any jobs yet. Send \"find\" to see jobs that match you."
+        country = place_of(user["profile"])[1]
+        body = "\n\n".join(format_job(i + 1, j, country) for i, j in enumerate(jobs))
+        return f"Here are the last jobs I showed you:\n\n{body}\n\n{WRITE_TO_JOB}"
 
     # ------------------------------------------------------------- onboarding
     def _start_onboarding(self, user: dict[str, Any]) -> list[str]:
@@ -516,6 +530,13 @@ class Alice:
     # ------------------------------------------------------------ opportunities
     async def _find(self, user: dict[str, Any], query: str = "", *, exclude_seen: bool = False,
                     n: int = 5, asked: bool = False) -> str:
+        named_city, named_country, rest = place_in_query(query, user["profile"])
+        if (named_city or named_country) and remote_wanted({}, rest) is not True:
+            # "data jobs in Ibadan": search near that place this time, without changing their profile.
+            user = dict(user)
+            user["profile"] = {**user["profile"], "location": ", ".join(x for x in (named_city, named_country) if x)}
+            query = f"{rest} local".strip()
+            asked = True  # they just said where
         local = remote_wanted(user["profile"], query) is False
         city, country = place_of(user["profile"])
         if local and not country and not asked:
@@ -538,8 +559,8 @@ class Alice:
         if local:
             head = f"Here are {len(jobs)} on-site and hybrid jobs near you in {place}" + (f" for \"{what}\"" if what else "") + ":"
         else:
-            head = f"Here are {len(jobs)} opportunities that match you" + (f" for \"{query}\"" if query else "") + ":"
-        body = "\n\n".join(format_job(i + 1, j) for i, j in enumerate(jobs))
+            head = f"Here are {len(jobs)} opportunities that match you" + (f" for \"{what}\"" if what else "") + ":"
+        body = "\n\n".join(format_job(i + 1, j, country) for i, j in enumerate(jobs))
         return f"{head}\n\n{body}\n\n{WRITE_TO_JOB}\n\n{NOT_VERIFIED}"
 
     async def _place_answer(self, user: dict[str, Any], text: str) -> str:
@@ -560,7 +581,7 @@ class Alice:
         if exclude_seen:
             seen = self.db.seen_job_ids(user["user_key"])
             candidates = [j for j in candidates if j.id not in seen]
-        picked = await rank_jobs(self.llm, user["profile"], candidates, n=n)
+        picked = await rank_jobs(self.llm, user["profile"], candidates, n=n, query=query)
         if picked and record:
             self._record_shown(user, picked)
         return picked
@@ -843,7 +864,7 @@ class Alice:
             if jobs:
                 parts.append("Today's new matches:")
         if jobs:
-            parts.append("\n\n".join(format_job(i + 1, j) for i, j in enumerate(jobs)))
+            parts.append("\n\n".join(format_job(i + 1, j, place_of(user["profile"])[1]) for i, j in enumerate(jobs)))
             parts.append(WRITE_TO_JOB + "\n\n" + NOT_VERIFIED)
         else:
             parts.append("No new matches today. Try \"find\" with other words, or \"practice interview\" to stay sharp.")

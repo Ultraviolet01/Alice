@@ -200,7 +200,7 @@ Railway sets `PORT` for you.
 python -m unittest discover -s tests -v
 ```
 
-99 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+105 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
 Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
 ranking and type filtering, proposals, cold emails (website research, the writing rules, portfolio links, refused private addresses), the agent's actions and memory, practice sessions, daily
 scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), check-ins (timing, answers, one message a day), reset and retention,

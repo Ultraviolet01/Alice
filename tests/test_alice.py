@@ -1587,7 +1587,8 @@ class PlaceTest(unittest.TestCase):
                            searched_place="Ilorin, Nigeria")
             self.assertEqual(nearness(searched, "Ilorin", "Nigeria"), 1)
             self.assertEqual(nearness(searched, "Accra", "Ghana"), 0)
-        self.assertEqual(strip_place_words("local UI designer jobs near me"), "UI designer jobs")
+        self.assertEqual(strip_place_words("local UI designer jobs near me"), "UI designer")
+        self.assertEqual(strip_place_words("find local jobs"), "find")
 
     def test_work_mode_in_job_list(self):
         mk = lambda **kw: format_job(1, Job(id="x", title="T", company="C", url="https://x", source="S", **kw))
@@ -1610,3 +1611,62 @@ class JoobleKeyLogTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("test-key", " ".join(logs.output))
         self.assertIn("<key>", search.status["jooble:designer|Nigeria"])
 
+
+
+class SelfTestFixesTest(AliceBase):
+    """Things the live end-to-end test found."""
+
+    def test_place_in_query(self):
+        from alice.opportunities import place_in_query
+        prof = {"location": "Lagos, Nigeria"}
+        self.assertEqual(place_in_query("data jobs in Ibadan", prof), ("Ibadan", "Nigeria", "data jobs"))
+        self.assertEqual(place_in_query("jobs in ibadan"), ("Ibadan", "Nigeria", "jobs"))
+        self.assertEqual(place_in_query("designer jobs in Accra, Ghana"), ("Accra", "Ghana", "designer jobs"))
+        self.assertEqual(place_in_query("jobs in Ghana"), ("", "Ghana", "jobs"))
+        self.assertEqual(place_in_query("jobs in marketing", prof), ("", "", "jobs in marketing"))
+        self.assertEqual(place_in_query("jobs in my area", prof), ("", "", "jobs in my area"))
+        self.assertEqual(place_in_query("find react developer"), ("", "", "find react developer"))
+
+    def test_short_title_and_location(self):
+        from alice.opportunities import short_location, short_title
+        long = ("AI Forward Deployed Engineer, Full Stack Engineer, Front-end Engineer, Product Designer, "
+                "Product Growth, Community / Social Media, Copywrite")
+        t = short_title(long)
+        self.assertTrue(t.startswith("AI Forward Deployed Engineer, Full Stack Engineer") and t.endswith("and more"))
+        self.assertLessEqual(len(t), 80)
+        self.assertEqual(short_title("UI Designer"), "UI Designer")
+        many = ", ".join(["Albania", "Algeria", "Angola", "Benin", "Ghana", "Kenya", "Nigeria", "Togo"])
+        self.assertEqual(short_location(many, "Nigeria"), "8 countries, including Nigeria")
+        self.assertEqual(short_location(many), "8 countries")
+        self.assertEqual(short_location("Lagos, Lagos State"), "Lagos, Lagos State")
+
+    async def test_jobs_in_named_city_are_local_and_profile_unchanged(self):
+        await self.onboard()
+        before = self.db.get_user("telegram:1")["profile"].get("location")
+        reply = (await self.say("jobs in Ibadan"))[0]
+        self.assertTrue(reply.startswith("Here are") or "couldn't find on-site" in reply, reply)
+        self.assertIn("Ibadan", reply)
+        self.assertNotIn("(Remote)", reply)
+        self.assertEqual(self.db.get_user("telegram:1")["profile"].get("location"), before)
+
+    async def test_which_jobs_did_you_show_me(self):
+        await self.onboard()
+        self.assertIn("haven't shown you any jobs", (await self.say("which jobs did you show me last?"))[0])
+        await self.say("find")
+        reply = (await self.say("which jobs did you show me last?"))[0]
+        self.assertIn("last jobs I showed you", reply)
+        self.assertIn("**Job 1:", reply)
+
+    async def test_rank_gets_the_search(self):
+        await self.onboard()
+        seen = []
+        orig = self.llm.chat
+
+        async def spy(messages, **kw):
+            if messages[0]["content"].startswith("You help a young job seeker"):
+                seen.append(messages[1]["content"])
+            return await orig(messages, **kw)
+        self.llm.chat = spy
+        await self.say("find react developer")
+        self.assertTrue(seen and "SEARCH: react developer" in seen[-1])
+        self.assertIn('Never use their name, "he"', __import__("alice.opportunities", fromlist=["x"]).RANK_PROMPT)

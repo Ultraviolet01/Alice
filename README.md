@@ -120,7 +120,7 @@ python cli.py --cv cv.pdf # same, starting from a CV
    copy the temporary access token and phone number ID into `WHATSAPP_TOKEN` and
    `WHATSAPP_PHONE_NUMBER_ID`. Copy the app secret into `WHATSAPP_APP_SECRET`. It's required: Alice
    rejects any webhook call that isn't signed with it.
-2. Run `python main.py whatsapp` on a public HTTPS URL (Railway, or ngrok for testing).
+2. Run Alice on a public HTTPS URL (Fly.io, see below, or ngrok for testing).
 3. In the WhatsApp settings, set the webhook URL to `https://<your-host>/webhook`, the verify token to
    your `WHATSAPP_VERIFY_TOKEN`, and subscribe to `messages`.
 
@@ -128,13 +128,34 @@ WhatsApp only allows free messages within 24 hours of the user's last message. A
 that window needs a paid template, so Alice skips those and tells WhatsApp users to reply once a day.
 Telegram has no such limit, so it is the main channel for daily updates.
 
-## Deploy on Railway
+## Deploy on Fly.io
 
-1. Create a project from the GitHub repo.
-2. Add the variables from `.env` in the service's Variables tab.
-3. Add a volume mounted at `/data` and set `ALICE_DB_PATH=/data/alice.db`, so memory survives redeploys.
-4. Start command: `python main.py`. For WhatsApp, also generate a public domain for the service
-   (Railway sets `PORT`).
+The repo has a `Dockerfile` and `fly.toml`. Alice runs as one always-on machine, with the SQLite
+database on a Fly volume at `/data` so memory survives redeploys. Fly asks for a payment card and
+bills by usage.
+
+1. Install `flyctl` and sign in: `fly auth login`.
+2. Create the app with a name of your choice: `fly apps create alice-yourname`, then put that name
+   in the `app = ` line of `fly.toml`.
+3. Create the volume for the database, in the same region as `primary_region` in `fly.toml`:
+   `fly volumes create alice_data --size 1 --region lhr`
+4. Add your keys as secrets, typed in your own terminal (never commit them or paste them in a chat):
+   ```
+   fly secrets set LLM_API_KEY=your-groq-key TELEGRAM_BOT_TOKEN=your-bot-token
+   ```
+   Add `JOOBLE_API_KEY` and `LLM_FALLBACK_API_KEY` the same way if you have them. Anything else
+   from `.env.example` can go in `[env]` in `fly.toml` or in secrets.
+5. Deploy one machine: `fly deploy --ha=false`
+6. Check it started: `fly logs` should show "Telegram bot is running". Message your bot on Telegram.
+
+Keep it at one machine (`fly scale count 1`): Telegram allows one polling bot per token, and the
+database lives on one volume. Back up the database now and then with `fly ssh sftp get /data/alice.db`.
+
+**WhatsApp on Fly:** uncomment `[http_service]` in `fly.toml`, set the `WHATSAPP_*` secrets with
+`fly secrets set`, deploy again, and use `https://<your-app>.fly.dev/webhook` as the webhook URL.
+
+**Landing page:** `web/` is a static site. Deploy it separately (Netlify or Vercel, root directory
+`web`), or skip it for the bot.
 
 ## Privacy and safety
 

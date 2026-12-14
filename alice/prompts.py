@@ -19,7 +19,7 @@ they want. Reply with JSON only, with exactly these keys:
   "experience_level": "student | graduate | entry | junior | mid",
   "experience": "one or two sentences on projects, internships, jobs",
   "desired_roles": [], "opportunity_types": ["full-time", "internship", "freelance", "remote", ...],
-  "location": "city or country", "remote_ok": true, "goals": "",
+  "location": "City, Country (e.g. Ilorin, Nigeria)", "remote_ok": true, "goals": "",
   "search_keywords": ["5 to 8 short job-board search terms, e.g. 'ui designer', 'react developer'"]
 }"""
 
@@ -107,12 +107,15 @@ You can also take actions for them. Decide what to do and reply with JSON only:
                "location": "", "remote_ok": null, "goals": "", "experience_level": "",
                "portfolio": "", "notes_add": []},
   "action": "none | find_jobs | show_profile | write_proposal | write_email | start_practice | set_daily",
-  "args": {"query": "", "job_number": null, "job_text": "", "website": "", "practice_type": "", "time": ""}
+  "args": {"query": "", "work_mode": "", "job_number": null, "job_text": "", "website": "", "practice_type": "", "time": ""}
 }
 Use "remember" only for new, durable facts the user states about themselves (a new skill, a changed
-location, a new goal, their portfolio link copied exactly as they wrote it). Leave everything else empty or null.
+location as "City, Country", a new goal, their portfolio link copied exactly as they wrote it). Leave everything else empty or null.
 Actions:
-- find_jobs: they want opportunities. args.query = what to look for (or empty to use their profile).
+- find_jobs: they want opportunities. args.query = the kind of work to look for (or empty to use their
+  profile). args.work_mode = "local" if they want jobs near them, on-site, in person or in their city or
+  country; "remote" if they want remote work; else "". Don't ask where they are yourself: the app asks
+  when it needs to. If they name a place, save it in remember.location as "City, Country".
 - show_profile: they want to see or redo their profile.
 - write_proposal: they want a proposal/cover letter. args.job_number = number from the last job list
   if they refer to one, else args.job_text = the job details they gave.

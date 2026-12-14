@@ -88,6 +88,7 @@ class Job:
     tags: list[str] = field(default_factory=list)
     description: str = ""
     remote: bool = False
+    workplace: str = ""  # "Hybrid" when the source says so
     why: str = ""  # filled in by the ranker
 
     def to_dict(self) -> dict[str, Any]:
@@ -198,6 +199,7 @@ class JobSearch:
                     salary=j.get("salary", ""),
                     posted=(j.get("updated") or "")[:10],
                     description=strip_html(j.get("snippet", "")),
+                    remote=bool(re.search(r"\bremote\b", f"{j.get('title', '')} {j.get('location', '')} {j.get('type', '')}", re.I)),
                 ))
             return out
         return await self._cached(f"jooble:{keywords}|{location}", JOOBLE_TTL, fetch)
@@ -378,6 +380,7 @@ class JobSearch:
                 tags=[t for t in (cats.get("team"), cats.get("department")) if t],
                 description=(j.get("descriptionPlain") or "")[:3000],
                 remote=(j.get("workplaceType") or "").lower() == "remote" or "remote" in place.lower(),
+                workplace="Hybrid" if (j.get("workplaceType") or "").lower() == "hybrid" else "",
             ))
         return out
 
@@ -406,6 +409,7 @@ class JobSearch:
                 description=(j.get("descriptionPlain") or "")[:3000],
                 # Ashby counts Hybrid as remote; Alice treats only fully remote jobs as remote.
                 remote=(j.get("workplaceType") or "") == "Remote" or (j.get("isRemote") is True and not j.get("workplaceType")),
+                workplace="Hybrid" if (j.get("workplaceType") or "") == "Hybrid" else "",
             ))
         return out
 
@@ -473,7 +477,14 @@ class JobSearch:
         remote = remote_wanted(profile, query)
         if remote is not None:
             jobs = [j for j in jobs if j.remote == remote]
-        scored = [(score_job(j, terms, profile), j) for j in jobs]
+        near: dict[str, int] = {}
+        if remote is False:
+            # Not remote means near them: keep jobs in their city or country, closest first.
+            city, country = place_of(profile)
+            if city or country:
+                near = {j.id: nearness(j, city, country) for j in jobs}
+                jobs = [j for j in jobs if near[j.id]]
+        scored = [(score_job(j, terms, profile) * (1 + near.get(j.id, 0)), j) for j in jobs]
         scored = [s for s in scored if s[0] > 0]
         scored.sort(key=lambda s: s[0], reverse=True)
         return filter_by_type([j for _, j in scored], wanted_types(profile, query))
@@ -527,7 +538,74 @@ def hn_post_to_job(c: dict[str, Any]) -> Job | None:
 
 REMOTE_WORDS = ("remote", "work from home", "wfh", "anywhere")
 ONSITE_WORDS = ("on-site", "onsite", "on site", "in-person", "in person", "in office", "office-based",
-                "hybrid", "local", "near me")
+                "hybrid", "local", "near me", "around me", "close to me", "nearby", "in my area", "in my city",
+                "physical")
+PLACE_WORDS_RE = re.compile(
+    r"\b(?:remote(?:ly)?|work from home|wfh|anywhere|on-?site|on site|in-?person|in office|office-based|hybrid|"
+    r"local|near me|around me|close to me|nearby|in my (?:area|city|country)|physical)\b", re.I)
+
+# Countries people are likely to name. Lower case; aliases map to the name job boards use.
+COUNTRY_ALIASES = {"uk": "United Kingdom", "u.k.": "United Kingdom", "england": "United Kingdom",
+                   "usa": "United States", "us": "United States", "u.s.": "United States", "america": "United States",
+                   "uae": "United Arab Emirates", "naija": "Nigeria"}
+COUNTRIES = {c.lower(): c for c in (
+    "Nigeria", "Ghana", "Kenya", "South Africa", "Egypt", "Morocco", "Rwanda", "Uganda", "Tanzania", "Ethiopia",
+    "Senegal", "Cameroon", "Ivory Coast", "Cote d'Ivoire", "Benin", "Togo", "Zambia", "Zimbabwe", "Botswana",
+    "Namibia", "Tunisia", "Algeria", "Sierra Leone", "Liberia", "Gambia", "Malawi", "Mozambique", "Angola",
+    "United Kingdom", "Ireland", "Germany", "France", "Netherlands", "Belgium", "Spain", "Portugal", "Italy",
+    "Switzerland", "Austria", "Sweden", "Norway", "Denmark", "Finland", "Poland", "Czech Republic", "Romania",
+    "Greece", "Turkey", "Estonia", "Lithuania", "Latvia", "Ukraine", "United States", "Canada", "Mexico",
+    "Brazil", "Argentina", "Chile", "Colombia", "Peru", "India", "Pakistan", "Bangladesh", "Sri Lanka",
+    "China", "Japan", "South Korea", "Singapore", "Malaysia", "Indonesia", "Philippines", "Vietnam",
+    "Thailand", "Australia", "New Zealand", "United Arab Emirates", "Saudi Arabia", "Qatar", "Israel",
+)}
+# Jooble's country sites, so a Jooble job counts as being in that country.
+JOOBLE_COUNTRY = {"ng": "Nigeria", "gh": "Ghana", "ke": "Kenya", "za": "South Africa", "uk": "United Kingdom",
+                  "us": "United States", "ca": "Canada", "de": "Germany", "in": "India", "eg": "Egypt"}
+
+
+def strip_place_words(query: str) -> str:
+    """'local designer jobs' -> 'designer jobs': where to work is a filter, not a search word."""
+    return re.sub(r"\s+", " ", PLACE_WORDS_RE.sub(" ", query or "")).strip(" ,.-")
+
+
+def country_name(text: str) -> str:
+    t = (text or "").strip().strip(".").lower()
+    return COUNTRY_ALIASES.get(t) or COUNTRIES.get(t, "")
+
+
+def place_of(profile: dict[str, Any]) -> tuple[str, str]:
+    """(city, country) from the profile's location, '' for what isn't known.
+    'Ilorin, Nigeria' -> ('Ilorin', 'Nigeria'); 'Nigeria' -> ('', 'Nigeria'); 'Ilorin' -> ('Ilorin', '')."""
+    loc = str(profile.get("location") or "")
+    parts = [p.strip() for p in loc.split(",") if p.strip() and not re.search(r"\b(?:remote|yes|no|not)\b", p, re.I)]
+    if not parts:
+        return "", ""
+    country = country_name(parts[-1])
+    if country:
+        return (parts[0] if len(parts) > 1 else ""), country
+    return parts[0], ""
+
+
+def nearness(job: Job, city: str, country: str) -> int:
+    """2: in their city. 1: in their country. 0: elsewhere."""
+    loc = job.location.lower()
+    if city and city.lower() in loc:
+        return 2
+    if country and (country.lower() in loc
+                    or any(a in re.findall(r"[a-z.]+", loc) for a, c in COUNTRY_ALIASES.items() if c == country)):
+        return 1
+    if job.source == "Jooble" and country and JOOBLE_COUNTRY.get(settings.jooble_host.split(".")[0]) == country:
+        return 1  # a country's Jooble site only lists jobs in that country
+    return 0
+
+
+def work_mode(job: Job) -> str:
+    if job.remote:
+        return "Remote"
+    if job.workplace == "Hybrid" or "hybrid" in f"{job.location} {job.job_type}".lower():
+        return "Hybrid"
+    return "On-site"
 
 
 def remote_wanted(profile: dict[str, Any], query: str = "") -> bool | None:
@@ -632,6 +710,7 @@ STOPWORDS = {"and", "or", "the", "a", "an", "of", "in", "for", "with", "to", "i"
 def search_terms(profile: dict[str, Any], query: str = "") -> list[str]:
     """Search terms, most important first: the user's query, then roles, keywords and skills."""
     raw: list[str] = []
+    query = strip_place_words(query)
     if query:
         raw.append(query)
     for key in ("search_keywords", "desired_roles", "skills"):
@@ -743,7 +822,9 @@ def profile_brief(profile: dict[str, Any]) -> str:
 
 
 def format_job(i: int, job: Job) -> str:
-    lines = [f"**Job {i}: {job.title}**", f"   {job.company} · {job.location}"]
+    mode = work_mode(job)
+    where = job.location if mode.lower() in job.location.lower() else " · ".join(x for x in (job.location, mode) if x)
+    lines = [f"**Job {i}: {job.title}**", f"   {job.company} · {where}"]
     extra = " · ".join(x for x in (job.job_type, job.salary, f"posted {job.posted}" if job.posted else "") if x)
     if extra:
         lines.append(f"   {extra}")

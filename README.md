@@ -17,7 +17,7 @@ Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free ti
 |---|---|
 | Profile and memory | No sign-up. A quick introduction (name, one message about their study, skills and the work they want, and where they live), or just **send a CV (PDF or Word)**. Alice also picks up new facts from normal chat ("I just learned React"). |
 | Tailored profile | `profile` shows a headline, About section, key skills, highlights, roles to target and next steps. `profile redo` rewrites it. |
-| Opportunity search | `find` or `find data analyst internship`. Real listings from job APIs, ranked for the user, each with why it fits and the apply link. |
+| Opportunity search | `find` or `find data analyst internship`. Real listings from job APIs, ranked for the user, each with why it fits, whether it's remote, hybrid or on-site, and the apply link. `find local ...` (or "jobs near me") shows only on-site and hybrid jobs in the user's city or country, and asks which city and country first if Alice doesn't know. |
 | Custom proposals | `proposal 2` writes one for job 2 from the last search. `proposal` then paste any job or gig description. |
 | Cold emails to startups | `email 2` writes one to the startup behind job 2, `email acme.com` to any startup. Alice studies the startup's own website first (about, product, customers, team, careers, blog) and matches your CV to what they need, and puts the user's portfolio link in (`portfolio github.com/you`, or `no portfolio`). |
 | Daily updates | `daily 08:00` (or `daily 7:30pm`), `daily off`, `timezone Africa/Lagos`. Only new jobs are sent; nothing repeats. |
@@ -200,7 +200,7 @@ Railway sets `PORT` for you.
 python -m unittest discover -s tests -v
 ```
 
-90 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
+99 offline tests use a fake LLM and mocked job APIs, so no keys or network are needed. GitHub
 Actions runs them on every push. They cover the introduction, CV reading (PDF and Word), search,
 ranking and type filtering, proposals, cold emails (website research, the writing rules, portfolio links, refused private addresses), the agent's actions and memory, practice sessions, daily
 scheduling (no repeats, delivery confirmation, retries, the WhatsApp window), check-ins (timing, answers, one message a day), reset and retention,

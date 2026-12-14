@@ -260,6 +260,9 @@ class FakeLLM(LLM):
             self.calls.append("agent")
             if "save this" in user:
                 return json.dumps({"reply": "", "remember": {"skills_add": ["React"]}, "action": "none", "args": {}})
+            if "jobs around me" in user.lower():
+                return json.dumps({"reply": "Let me look.", "remember": {}, "action": "find_jobs",
+                                   "args": {"query": "", "work_mode": "local"}})
             if "jobs" in user.lower():
                 return json.dumps({"reply": "Let me look.", "remember": {}, "action": "find_jobs", "args": {"query": ""}})
             if "lagos" in user.lower():
@@ -606,7 +609,7 @@ class AliceTest(AliceBase):
         self.db.update_user("telegram:1", profile={**user["profile"], "remote_ok": False})
         with mock.patch.object(settings, "job_sources", ["remotive", "arbeitnow"]):
             reply = (await self.say("find"))[0]
-        self.assertIn("on-site openings", reply)
+        self.assertIn("on-site or hybrid jobs", reply)
         self.assertIn("find remote", reply)
 
     async def test_find_says_listings_not_verified(self):
@@ -1499,6 +1502,90 @@ class ProviderChainTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.llm_zai.base_url, "https://api.z.ai/api/paas/v4")
         self.assertEqual(s.llm_nvidia.base_url, "https://integrate.api.nvidia.com/v1")
         self.assertTrue(s.llm_zai.configured and s.llm_nvidia.configured)
+
+
+class LocalJobsTest(AliceBase):
+    async def _set_location(self, place):
+        await self.onboard()
+        user = self.db.get_user("telegram:1")
+        self.db.update_user("telegram:1", profile={**user["profile"], "location": place})
+
+    async def test_local_asks_the_country_then_shows_only_jobs_near_them(self):
+        await self._set_location("Ilorin")
+        ask = (await self.say("find local jobs"))[0]
+        self.assertIn("Which country is Ilorin in?", ask)
+        self.assertNotIn("ng.jooble.org", ask)  # no search until I know where they are
+        self.assertEqual(self.db.get_user("telegram:1")["state"], "awaiting_place")
+        reply = (await self.say("Nigeria"))[0]
+        user = self.db.get_user("telegram:1")
+        self.assertEqual(user["profile"]["location"], "Ilorin, Nigeria")
+        self.assertEqual(user["state"], "ready")
+        self.assertIn("on-site and hybrid jobs near you in Ilorin, Nigeria", reply)
+        self.assertIn("ng.jooble.org/desc/99", reply)  # Lagos, from Jooble's Nigeria site
+        self.assertIn("Lagos · On-site", reply)
+        for url in REMOTIVE_URLS + [ARBEITNOW["data"][0]["url"]]:
+            self.assertNotIn(url, reply)
+
+    async def test_no_place_at_all_asks_city_and_country(self):
+        await self._set_location("")
+        ask = (await self.say("find jobs near me"))[0]
+        self.assertIn("Which city and country are you in?", ask)
+        await self.say("I'm in Lagos Nigeria")
+        self.assertEqual(self.db.get_user("telegram:1")["profile"]["location"], "Lagos, Nigeria")
+
+    async def test_known_country_searches_straight_away(self):
+        await self._set_location("Ilorin, Nigeria")
+        reply = (await self.say("find local designer"))[0]
+        self.assertIn("near you in Ilorin, Nigeria", reply)
+        self.assertIn('for "designer"', reply)
+        self.assertEqual(self.db.get_user("telegram:1")["state"], "ready")
+
+    async def test_chat_request_for_local_jobs_asks_first(self):
+        await self._set_location("Ilorin")
+        replies = await self.say("show me jobs around me")
+        self.assertEqual(len(replies), 1)
+        self.assertIn("Which country is Ilorin in?", replies[0])
+
+    async def test_menu_leaves_the_question(self):
+        await self._set_location("Ilorin")
+        await self.say("find local jobs")
+        reply = (await self.say("menu"))[0]
+        self.assertIn("Here's everything I can do", reply)
+        self.assertEqual(self.db.get_user("telegram:1")["state"], "ready")
+
+    async def test_remote_jobs_say_remote(self):
+        await self.onboard()
+        reply = (await self.say("find remote ui designer"))[0]
+        self.assertIn("Worldwide · Remote", reply)
+
+
+class PlaceTest(unittest.TestCase):
+    def test_place_answer(self):
+        from alice.core import place_answer
+        self.assertEqual(place_answer("Ilorin, Nigeria, yes remote"), "Ilorin, Nigeria")
+        self.assertEqual(place_answer("I'm in Lagos Nigeria"), "Lagos, Nigeria")
+        self.assertEqual(place_answer("Accra, Ghana, not open to remote"), "Accra, Ghana")
+        self.assertEqual(place_answer("Kano"), "Kano")
+
+    def test_place_of_and_nearness(self):
+        from alice.opportunities import nearness, place_of, strip_place_words
+        self.assertEqual(place_of({"location": "Ilorin, Nigeria"}), ("Ilorin", "Nigeria"))
+        self.assertEqual(place_of({"location": "Nigeria"}), ("", "Nigeria"))
+        self.assertEqual(place_of({"location": "Ilorin"}), ("Ilorin", ""))
+        self.assertEqual(place_of({"location": "London, UK"}), ("London", "United Kingdom"))
+        job = lambda loc, src="Remotive": Job(id="x", title="T", company="C", location=loc, url="https://x", source=src)
+        self.assertEqual(nearness(job("Ilorin, Kwara"), "Ilorin", "Nigeria"), 2)
+        self.assertEqual(nearness(job("Lagos, Nigeria"), "Ilorin", "Nigeria"), 1)
+        self.assertEqual(nearness(job("Berlin, Germany"), "Ilorin", "Nigeria"), 0)
+        self.assertEqual(nearness(job("Abuja", "Jooble"), "Ilorin", "Nigeria"), 1)
+        self.assertEqual(nearness(job("Abuja", "Jooble"), "Accra", "Ghana"), 0)
+        self.assertEqual(strip_place_words("local UI designer jobs near me"), "UI designer jobs")
+
+    def test_work_mode_in_job_list(self):
+        mk = lambda **kw: format_job(1, Job(id="x", title="T", company="C", url="https://x", source="S", **kw))
+        self.assertIn("C · Lagos · On-site", mk(location="Lagos"))
+        self.assertIn("C · Berlin · Hybrid", mk(location="Berlin", workplace="Hybrid"))
+        self.assertIn("C · Remote, EMEA\n", mk(location="Remote, EMEA", remote=True))
 
 
 if __name__ == "__main__":

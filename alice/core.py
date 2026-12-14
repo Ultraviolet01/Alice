@@ -13,7 +13,8 @@ from .config import settings
 from .db import DB
 from .llm import LLM, LLMError
 from .resume import ResumeError, extract_text
-from .opportunities import Job, JobSearch, format_job, profile_brief, rank_jobs, remote_wanted
+from .opportunities import (Job, JobSearch, country_name, format_job, place_of, profile_brief, rank_jobs,
+                            remote_wanted, strip_place_words)
 from .research import Researcher, find_urls, short_url
 from .writing import (drop_banned_sentences, ensure_portfolio, fix_dashes, mentions_banned, pick_portfolio,
                       strip_unknown_links)
@@ -70,7 +71,8 @@ ONBOARDING = [
               "- the kind of work you want (e.g. remote design gigs, a data internship)\n\n"
               "Or just send your CV as a PDF or Word file and I'll read it. I only keep the profile I build "
               "from it, not the file itself."),
-    ("location", "Last one: where are you based, and are you open to remote work? (e.g. \"Ilorin, yes remote\")"),
+    ("location", "Last one: which city and country are you in, and are you open to remote work? "
+                 "(e.g. \"Ilorin, Nigeria, yes remote\")"),
 ]
 
 # "forget me", "Forget me please", "forget me confirm" (the last word confirms the delete)
@@ -144,6 +146,20 @@ PRIVACY = (
     "- Chat messages are deleted automatically after {days} days.\n"
     "- Send \"reset\" or \"forget me\" any time to delete everything I know about you."
 )
+
+def place_answer(answer: str) -> str:
+    """'Ilorin, Nigeria, yes remote' -> 'Ilorin, Nigeria'. 'I'm in Lagos Nigeria' -> 'Lagos, Nigeria'."""
+    text = re.sub(r"^\s*(?:i'?m|i am|i live|based)?\s*(?:in|at)?\s+", "", answer.strip(), flags=re.I)
+    parts = [p.strip(" .!") for p in re.split(r"[,\n]", text)
+             if p.strip(" .!") and not re.search(r"\b(?:remote|yes|no|not|open)\b", p, re.I)]
+    if len(parts) == 1:  # "Lagos Nigeria": split off a country at the end
+        words = parts[0].split()
+        for n in (3, 2, 1):
+            if len(words) > n and country_name(" ".join(words[-n:])):
+                parts = [" ".join(words[:-n]), " ".join(words[-n:])]
+                break
+    return ", ".join(parts[:3])[:80]
+
 
 def says_yes_to_remote(answer: str) -> bool:
     """'Ilorin, yes remote' -> True. 'Kano, no remote' or 'Lagos, not open to remote' -> False.
@@ -313,7 +329,7 @@ class Alice:
         if forget:  # "forget me" is a plain-words way to say "reset"
             text = "reset " + (forget.group(1) or "")
         button = button_command(text)
-        if button and user["state"] in ("ready", "awaiting_job", "awaiting_email", "practice"):
+        if button and user["state"] in ("ready", "awaiting_job", "awaiting_email", "awaiting_place", "practice"):
             if user["state"] == "practice":  # a tap on a button ends the practice session first
                 ended = await self._end_practice(user)
                 return ended + await self._route(self.db.get_user(user["user_key"]), button)
@@ -351,6 +367,11 @@ class Alice:
                 self.db.update_user(key, state="ready", pending={})
                 return ["Okay, I've left that email. " + MENU]
             return await self._email_answer(user, text)
+        if user["state"] == "awaiting_place":
+            self.db.update_user(key, state="ready", pending={})
+            if cmd in ("menu", "help", "cancel", "stop"):
+                return ["Okay. " + MENU]
+            return [await self._place_answer(user, text)]
         if user["state"] == "awaiting_job":
             self.db.update_user(key, state="ready")
             if cmd not in ("menu", "help", "cancel"):
@@ -448,7 +469,7 @@ class Alice:
         fallback = {
             "background": intro[:300],
             "skills": split_list(intro)[:10],
-            "location": raw.get("location", "").split(",")[0],
+            "location": place_answer(raw.get("location", "")),
             "remote_ok": says_yes_to_remote(raw.get("location", "")),
             "search_keywords": split_list(intro)[:6],
         }
@@ -494,17 +515,44 @@ class Alice:
 
     # ------------------------------------------------------------ opportunities
     async def _find(self, user: dict[str, Any], query: str = "", *, exclude_seen: bool = False,
-                    n: int = 5) -> str:
+                    n: int = 5, asked: bool = False) -> str:
+        local = remote_wanted(user["profile"], query) is False
+        city, country = place_of(user["profile"])
+        if local and not country and not asked:
+            # "Near me" means nothing until I know where they are, so ask before searching.
+            self.db.update_user(user["user_key"], state="awaiting_place",
+                                pending={"kind": "local", "query": query, "city": city})
+            if city:
+                return (f"Which country is {city} in? I'll look for on-site and hybrid jobs near you there.")
+            return ("Which city and country are you in? I'll look for on-site and hybrid jobs near you there, "
+                    "e.g. \"Ilorin, Nigeria\".")
         jobs = await self.find_jobs(user, query, exclude_seen=exclude_seen, n=n)
-        if not jobs and remote_wanted(user["profile"], query) is False:
-            return ("I couldn't find on-site openings near you right now. Most of my sources list remote jobs, "
-                    "so send \"find remote\" plus a role to see those, or \"update I'm open to remote work\".")
+        place = ", ".join(x for x in (city, country) if x) or "your area"
+        if not jobs and local:
+            return (f"I couldn't find on-site or hybrid jobs in {place} for that right now. Most of my sources "
+                    "list remote jobs, so send \"find remote\" plus a role to see those, or try again tomorrow.")
         if not jobs:
             return ("I couldn't find matching opportunities right now. Try different words, e.g. "
                     "\"find remote customer support\", or check again later.")
-        head = f"Here are {len(jobs)} opportunities that match you" + (f" for \"{query}\"" if query else "") + ":"
+        what = strip_place_words(query)
+        if local:
+            head = f"Here are {len(jobs)} on-site and hybrid jobs near you in {place}" + (f" for \"{what}\"" if what else "") + ":"
+        else:
+            head = f"Here are {len(jobs)} opportunities that match you" + (f" for \"{query}\"" if query else "") + ":"
         body = "\n\n".join(format_job(i + 1, j) for i, j in enumerate(jobs))
         return f"{head}\n\n{body}\n\n{WRITE_TO_JOB}\n\n{NOT_VERIFIED}"
+
+    async def _place_answer(self, user: dict[str, Any], text: str) -> str:
+        """They told me where they are after asking for jobs near them: save it, then search."""
+        pending = user.get("pending") or {}
+        place = place_answer(text)
+        if pending.get("city") and place and "," not in place and country_name(place):
+            place = f"{pending['city']}, {country_name(place)}"  # "Nigeria" answers "which country is Ilorin in?"
+        profile = merge_profile(user["profile"], {"location": place}) if place else user["profile"]
+        self.db.update_user(user["user_key"], profile=profile)
+        user = self.db.get_user(user["user_key"])
+        # Ask once: if the country still isn't clear, search with what I have.
+        return await self._find(user, pending.get("query") or "local", asked=True)
 
     async def find_jobs(self, user: dict[str, Any], query: str = "", *, exclude_seen: bool = False,
                         n: int = 5, record: bool = True) -> list[Job]:
@@ -1111,7 +1159,16 @@ class Alice:
         args = data.get("args") if isinstance(data.get("args"), dict) else {}
         out = [reply] if reply else []
         if action == "find_jobs":
-            out.append(await self._find(user, str(args.get("query") or "")))
+            query = str(args.get("query") or "")
+            mode = str(args.get("work_mode") or "").lower()
+            if mode in ("local", "onsite", "on-site") and remote_wanted({}, query) is not False:
+                query = f"{query} local".strip()
+            elif mode == "remote" and remote_wanted({}, query) is not True:
+                query = f"{query} remote".strip()
+            found = await self._find(user, query)
+            if self.db.get_user(user["user_key"])["state"] == "awaiting_place":
+                out = []  # the question about where they are is the whole answer for now
+            out.append(found)
         elif action == "show_profile":
             out.append(user["generated_profile"] or await self._generate_profile(user))
         elif action == "write_proposal":

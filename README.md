@@ -8,6 +8,8 @@ them practise interviews and client calls.
 
 Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free tiers.
 
+**Try it on Telegram:** [@aliceins_bot](https://t.me/aliceins_bot). Say hi, or send your CV.
+
 ## What Alice does
 
 | Feature | How to use it |

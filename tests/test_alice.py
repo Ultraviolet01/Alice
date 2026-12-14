@@ -382,7 +382,7 @@ class TidyTextTest(AliceBase):
         self.assertIn("Every job I send you has a number", MENU)
         self.assertIn("proposal 1", WRITE_TO_JOB)
         job = Job(id="x", title="UI Designer", company="Acme", location="Remote", url="https://a.co", source="remotive")
-        self.assertTrue(format_job(1, job).startswith("**Job 1: UI Designer**"))
+        self.assertTrue(format_job(1, job).startswith("**Job 1: UI Designer (Remote)**"))
 
     def test_telegram_formatting(self):
         from alice.channels import plain_text, telegram_html, whatsapp_text
@@ -1522,7 +1522,7 @@ class LocalJobsTest(AliceBase):
         self.assertEqual(user["state"], "ready")
         self.assertIn("on-site and hybrid jobs near you in Ilorin, Nigeria", reply)
         self.assertIn("ng.jooble.org/desc/99", reply)  # Lagos, from Jooble's Nigeria site
-        self.assertIn("Lagos · On-site", reply)
+        self.assertIn("(On-site)**\n   Paystack Partner · Lagos", reply)
         for url in REMOTIVE_URLS + [ARBEITNOW["data"][0]["url"]]:
             self.assertNotIn(url, reply)
 
@@ -1556,7 +1556,8 @@ class LocalJobsTest(AliceBase):
     async def test_remote_jobs_say_remote(self):
         await self.onboard()
         reply = (await self.say("find remote ui designer"))[0]
-        self.assertIn("Worldwide · Remote", reply)
+        self.assertIn("(Remote)**", reply)
+        self.assertNotIn("(On-site)", reply)
 
 
 class PlaceTest(unittest.TestCase):
@@ -1583,9 +1584,9 @@ class PlaceTest(unittest.TestCase):
 
     def test_work_mode_in_job_list(self):
         mk = lambda **kw: format_job(1, Job(id="x", title="T", company="C", url="https://x", source="S", **kw))
-        self.assertIn("C · Lagos · On-site", mk(location="Lagos"))
-        self.assertIn("C · Berlin · Hybrid", mk(location="Berlin", workplace="Hybrid"))
-        self.assertIn("C · Remote, EMEA\n", mk(location="Remote, EMEA", remote=True))
+        self.assertIn("**Job 1: T (On-site)**\n   C · Lagos", mk(location="Lagos"))
+        self.assertIn("T (Hybrid)**", mk(location="Berlin", workplace="Hybrid"))
+        self.assertIn("T (Remote)**", mk(location="Remote, EMEA", remote=True))
 
 
 if __name__ == "__main__":

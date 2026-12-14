@@ -601,10 +601,12 @@ def nearness(job: Job, city: str, country: str) -> int:
 
 
 def work_mode(job: Job) -> str:
-    if job.remote:
-        return "Remote"
-    if job.workplace == "Hybrid" or "hybrid" in f"{job.location} {job.job_type}".lower():
+    """Remote, Hybrid or On-site, from the source's own fields and the listing's location."""
+    where = f"{job.location} {job.job_type}".lower()
+    if job.workplace == "Hybrid" or "hybrid" in where:
         return "Hybrid"
+    if job.remote or re.search(r"\bremote\b|\banywhere\b|\bworldwide\b", where):
+        return "Remote"
     return "On-site"
 
 
@@ -822,9 +824,8 @@ def profile_brief(profile: dict[str, Any]) -> str:
 
 
 def format_job(i: int, job: Job) -> str:
-    mode = work_mode(job)
-    where = job.location if mode.lower() in job.location.lower() else " · ".join(x for x in (job.location, mode) if x)
-    lines = [f"**Job {i}: {job.title}**", f"   {job.company} · {where}"]
+    # Where the work happens goes in the title, so it's the first thing people see about each job.
+    lines = [f"**Job {i}: {job.title} ({work_mode(job)})**", f"   {job.company} · {job.location}"]
     extra = " · ".join(x for x in (job.job_type, job.salary, f"posted {job.posted}" if job.posted else "") if x)
     if extra:
         lines.append(f"   {extra}")

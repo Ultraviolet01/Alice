@@ -944,7 +944,8 @@ def score_job(job: Job, terms: list[str], profile: dict[str, Any]) -> float:
 
 
 RANK_PROMPT = """You help a young job seeker pick opportunities. You get their profile and a numbered list of real job listings.
-Pick the best {n} for this person (fewer if few fit). Only use numbers from the list. Never invent jobs, companies or links.
+Pick the best {n} for this person (fewer if few fit). Never pick a job in a different field from their background,
+skills and roles (e.g. no software engineering jobs for a nurse): returning fewer picks, or none, is better. Only use numbers from the list. Never invent jobs, companies or links.
 If there is a SEARCH, it is what they asked for right now: pick jobs that match it first, then use the profile to choose between them.
 For each pick write "why": one short, specific sentence (max 25 words) on why it fits them, mentioning their skills or goals.
 Write "why" to the person as "you" and "your". Never use their name, "he", "she", "his" or "her". Don't say a job is
@@ -984,7 +985,7 @@ async def rank_jobs(llm: LLM, profile: dict[str, Any], jobs: list[Job], n: int =
             picked.append(job)
         if len(picked) >= n:
             break
-    return picked or shortlist[:n]
+    return picked if isinstance(data.get("picks"), list) else shortlist[:n]
 
 
 def profile_brief(profile: dict[str, Any]) -> str:

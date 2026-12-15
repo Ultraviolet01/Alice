@@ -614,9 +614,9 @@ class Alice:
                     "\"find remote customer support\", or check again later.")
         what = strip_place_words(query)
         if local:
-            head = f"Here are {len(jobs)} on-site and hybrid jobs near you in {place}" + (f" for \"{what}\"" if what else "") + ":"
+            head = (f"Here are {len(jobs)} on-site and hybrid jobs" if len(jobs) > 1 else "Here's 1 on-site or hybrid job") + f" near you in {place}" + (f" for \"{what}\"" if what else "") + ":"
         else:
-            head = f"Here are {len(jobs)} opportunities that match you" + (f" for \"{what}\"" if what else "") + ":"
+            head = (f"Here are {len(jobs)} opportunities that match you" if len(jobs) > 1 else "Here's 1 opportunity that matches you") + (f" for \"{what}\"" if what else "") + ":"
         body = "\n\n".join(format_job(i + 1, j, country) for i, j in enumerate(jobs))
         return f"{head}\n\n{body}\n\n{WRITE_TO_JOB} Send \"find more\" for more, or \"find 10\" for a longer list.\n\n{NOT_VERIFIED}"
 
@@ -1050,7 +1050,7 @@ class Alice:
             asked["jobs"] = jobs["list"]
         text = "\n\n".join(lines)
         if not in_chat and not in_digest:
-            text = f"Hi {user['profile'].get('name') or 'there'}, quick check-in.\n\n" + text
+            text = f"Hi {(user['profile'].get('name') or 'there').split()[0]}, quick check-in.\n\n" + text
         asked["text"] = text
         return Checkin(text=text, due={part: f.get("at", 0) for part, f in due.items()}, asked=asked, day=today)
 
@@ -1204,8 +1204,12 @@ class Alice:
         if not session["history"]:
             messages.append({"role": "user", "content": "(Start the conversation now.)"})
         data = await self.llm.chat_json(messages, temperature=0.7, max_tokens=300)
-        reply = str(data.get("reply") or "").strip() or "Could you tell me a bit more about that?"
-        return {"tip": str(data.get("tip") or "").strip(), "reply": reply}
+        reply = str(data.get("reply") or "").strip()
+        tip = str(data.get("tip") or "").strip()
+        if not session["history"]:  # nothing to coach on yet: drop a tip the model slipped into the opener
+            tip = ""
+            reply = re.sub(r"^\s*\**tip\**:.*?(?:\n\s*\n|$)", "", reply, flags=re.I | re.S).strip()
+        return {"tip": tip, "reply": reply or "Could you tell me a bit more about that?"}
 
     async def _end_practice(self, user: dict[str, Any]) -> list[str]:
         session = user["practice"] or {}

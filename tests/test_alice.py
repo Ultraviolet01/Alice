@@ -1632,7 +1632,7 @@ class LocalJobsTest(AliceBase):
         user = self.db.get_user("telegram:1")
         self.assertEqual(user["profile"]["location"], "Ilorin, Nigeria")
         self.assertEqual(user["state"], "ready")
-        self.assertIn("on-site and hybrid jobs near you in Ilorin, Nigeria", reply)
+        self.assertRegex(reply, r"on-site (?:and hybrid jobs|or hybrid job) near you in Ilorin, Nigeria")
         self.assertIn("ng.jooble.org/desc/99", reply)  # Lagos, from Jooble's Nigeria site
         self.assertIn("(On-site)**\n   Paystack Partner · Lagos", reply)
         for url in REMOTIVE_URLS + [ARBEITNOW["data"][0]["url"]]:
@@ -1755,7 +1755,7 @@ class SelfTestFixesTest(AliceBase):
         await self.onboard()
         before = self.db.get_user("telegram:1")["profile"].get("location")
         reply = (await self.say("jobs in Ibadan"))[0]
-        self.assertTrue(reply.startswith("Here are") or "couldn't find on-site" in reply, reply)
+        self.assertTrue(reply.startswith(("Here are", "Here's 1")) or "couldn't find on-site" in reply, reply)
         self.assertIn("Ibadan", reply)
         self.assertNotIn("(Remote)", reply)
         self.assertEqual(self.db.get_user("telegram:1")["profile"].get("location"), before)

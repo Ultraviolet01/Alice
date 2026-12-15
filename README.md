@@ -259,10 +259,12 @@ Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
 - Get WhatsApp open to the public: Meta account review, business verification on an own domain, a
   permanent System User token and a registered phone number.
 - Paid WhatsApp templates so daily updates can reach users outside the 24-hour window.
+- Expand job search coverage, especially for Nigeria: Nigerian startups' own job pages, and local job
+  boards that allow reuse of their listings, so users see more jobs near them.
 - A standalone privacy policy page on the website.
 
 **Later**
-- More job sources for Africa and local on-site work.
+- More job sources across the rest of Africa, and more local on-site work.
 - Save and track applications with reminders to follow up.
 - Interview practice with a score history, and CV feedback against a specific job.
 - More languages.

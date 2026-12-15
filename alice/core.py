@@ -127,6 +127,11 @@ BUTTONS = {
 BUTTON_ROWS = [["🔍 Find jobs", "👤 My profile"], ["🎤 Practice interview", "⏰ Daily updates"], ["❓ Help"]]
 
 
+# Commands that leave a practice session when typed with a slash (/find, /profile ...).
+SLASH_COMMANDS = {"find", "jobs", "search", "opportunities", "profile", "menu", "help", "applied", "applications",
+                  "daily", "timezone", "tz", "privacy", "update", "portfolio", "proposal", "email", "reset"}
+
+
 def button_command(text: str) -> str | None:
     """'🔍 Find jobs' (a button tap) -> 'find'. None if the text isn't a button label."""
     label = re.sub(r"^[^A-Za-z]+", "", text or "").strip().lower()
@@ -365,6 +370,10 @@ class Alice:
         if user["state"] == "practice":
             if cmd in ("end", "stop", "done", "quit", "exit"):
                 return await self._end_practice(user)
+            if text.startswith("/") and cmd in SLASH_COMMANDS:
+                # A slash command is never an interview answer: end the practice, then run the command.
+                ended = await self._end_practice(user)
+                return ended + await self._route(self.db.get_user(key), text)
             return await self._practice_turn(user, text)
         if user["state"] == "awaiting_email":
             if cmd in ("menu", "help", "cancel", "stop"):
@@ -392,7 +401,9 @@ class Alice:
         if cmd in ("update", "remember", "add"):
             return await self._update(user, arg)
         if cmd in ("find", "jobs", "search", "opportunities"):
-            return [await self._find(user, arg)]
+            note = self._unapplied_note(user)  # worked out before this search replaces the last list
+            found = await self._find(user, arg)
+            return [f"{note}\n\n{found}" if note else found]
         if cmd in ("proposal", "cover", "apply"):
             return await self._proposal_command(user, arg)
         if cmd in ("email", "cold", "coldemail", "mail"):
@@ -1076,10 +1087,27 @@ class Alice:
                             "\"proposal\" with its number, and I'll write the application with you.")
         return None
 
+    def _unapplied_note(self, user: dict[str, Any]) -> str:
+        """Before a new search: the jobs shown last time that they haven't said they applied to.
+        They stay reachable as "applied old 1" after the new search replaces the list."""
+        last = user.get("last_results") or []
+        if not last:
+            return ""
+        done = {a["job_id"] for a in self.db.applications(user["user_key"])}
+        left = [j for j in last if j.get("id") not in done]
+        if not left:
+            self._set_followup(user["user_key"], "prev_jobs", None)
+            return ""
+        self._set_followup(user["user_key"], "prev_jobs", {"list": left})
+        lines = "\n".join(f"{i}. {j['title']} at {j['company']}" for i, j in enumerate(left, 1))
+        return (f"From my last list, I don't have these marked as applied:\n{lines}\n"
+                "If you applied to any, send \"applied old 1\" (its number from this short list) and I'll note it.")
+
     def _applied_command(self, user: dict[str, Any], arg: str) -> str:
         nums = [int(n) for n in re.findall(r"\d+", arg)]
+        old = re.match(r"(?:old|earlier|previous|last)\b", arg.strip(), re.I) is not None
         if nums:
-            results = user["last_results"]
+            results = ((user.get("followups") or {}).get("prev_jobs") or {}).get("list", []) if old else user["last_results"]
             chosen = [results[n - 1] for n in dict.fromkeys(nums) if 1 <= n <= len(results)]
             if not chosen:
                 return "I don't have that job in your last search. Send \"find\" first, then \"applied\" with its number."

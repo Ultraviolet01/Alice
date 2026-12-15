@@ -518,6 +518,28 @@ class AliceTest(AliceBase):
         self.assertIn("Score", end)
         self.assertEqual(self.db.get_user("telegram:1")["state"], "ready")
 
+    async def test_slash_command_leaves_practice(self):
+        await self.onboard()
+        await self.say("practice interview")
+        await self.say("I'm a designer")
+        replies = await self.say("/find")
+        self.assertEqual(self.db.get_user("telegram:1")["state"], "ready")
+        self.assertTrue(any("Score" in r for r in replies))  # the practice ended with feedback
+        self.assertTrue(any("opportunities" in r for r in replies))  # and the search ran
+        self.assertFalse(any(r.startswith("Tip:") for r in replies))  # not taken as an interview answer
+
+    async def test_find_reminds_about_unapplied_jobs(self):
+        await self.onboard()
+        first = await self.say("find")
+        self.assertEqual(len(first), 1)  # nothing earlier to remind about
+        second = await self.say("find")
+        self.assertIn("don't have these marked as applied", second[0])
+        self.assertIn("applied old 1", second[0])
+        first_old = self.db.get_user("telegram:1")["followups"]["prev_jobs"]["list"][0]
+        noted = (await self.say("applied old 1"))[0]
+        self.assertIn(first_old["title"], noted)
+        self.assertEqual(self.db.applications("telegram:1")[0]["job_id"], first_old["id"])
+
     async def test_daily_schedule_and_digest(self):
         await self.onboard()
         msg = (await self.say("daily 8am"))[0]

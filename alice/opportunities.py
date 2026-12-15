@@ -954,7 +954,7 @@ Reply with JSON only: {{"picks": [{{"n": <number>, "why": "<sentence>"}}]}}"""
 
 async def rank_jobs(llm: LLM, profile: dict[str, Any], jobs: list[Job], n: int = 5, query: str = "") -> list[Job]:
     """Let the LLM choose and explain from the shortlist. Falls back to keyword order."""
-    shortlist = jobs[:12]
+    shortlist = jobs[:max(12, n * 3)]
     if not shortlist:
         return []
     if not llm.available:
@@ -969,7 +969,7 @@ async def rank_jobs(llm: LLM, profile: dict[str, Any], jobs: list[Job], n: int =
             {"role": "user", "content": f"PROFILE:\n{profile_brief(profile)}\n\n"
                                         + (f"SEARCH: {what}\n\n" if (what := strip_place_words(query)) else "")
                                         + f"LISTINGS:\n{listing}"},
-        ], temperature=0.2, max_tokens=700)
+        ], temperature=0.2, max_tokens=max(700, n * 120))
     except LLMError:
         return shortlist[:n]
     picked: list[Job] = []

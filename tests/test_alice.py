@@ -528,6 +528,16 @@ class AliceTest(AliceBase):
         self.assertTrue(any("opportunities" in r for r in replies))  # and the search ran
         self.assertFalse(any(r.startswith("Tip:") for r in replies))  # not taken as an interview answer
 
+    async def test_find_count_and_more(self):
+        await self.onboard()
+        first = (await self.say("find 2"))[0]
+        self.assertIn("Here are 2 ", first)
+        seen = {j["id"] for j in self.db.get_user("telegram:1")["last_results"]}
+        more = await self.say("find more")
+        shown = {j["id"] for j in self.db.get_user("telegram:1")["last_results"]}
+        self.assertFalse(seen & shown)  # new jobs only
+        self.assertTrue(more)
+
     async def test_find_reminds_about_unapplied_jobs(self):
         await self.onboard()
         first = await self.say("find")

@@ -400,9 +400,19 @@ class Alice:
             return [user["generated_profile"] + "\n\n(Send \"profile redo\" for a fresh version, or \"update ...\" to add something.)"]
         if cmd in ("update", "remember", "add"):
             return await self._update(user, arg)
+        if cmd == "more" and not arg:
+            return await self._route(user, "find more")
         if cmd in ("find", "jobs", "search", "opportunities"):
-            note = self._unapplied_note(user)  # worked out before this search replaces the last list
-            found = await self._find(user, arg)
+            more = re.fullmatch(r"(?:more|next)(?:\s+jobs?)?", arg, re.I) is not None
+            count = re.match(r"(\d{1,2})\b\s*(?:jobs?\b)?\s*(.*)", arg, re.I)
+            n = 5
+            if more:
+                arg = (user.get("followups") or {}).get("last_query", "")
+            elif count:
+                n, arg = max(1, min(int(count.group(1)), 10)), count.group(2)
+            self._set_followup(key, "last_query", arg)
+            note = "" if more else self._unapplied_note(user)  # worked out before this search replaces the last list
+            found = await self._find(user, arg, exclude_seen=more, n=n)
             return [f"{note}\n\n{found}" if note else found]
         if cmd in ("proposal", "cover", "apply"):
             return await self._proposal_command(user, arg)
@@ -572,7 +582,7 @@ class Alice:
         else:
             head = f"Here are {len(jobs)} opportunities that match you" + (f" for \"{what}\"" if what else "") + ":"
         body = "\n\n".join(format_job(i + 1, j, country) for i, j in enumerate(jobs))
-        return f"{head}\n\n{body}\n\n{WRITE_TO_JOB}\n\n{NOT_VERIFIED}"
+        return f"{head}\n\n{body}\n\n{WRITE_TO_JOB} Send \"find more\" for more, or \"find 10\" for a longer list.\n\n{NOT_VERIFIED}"
 
     async def _place_answer(self, user: dict[str, Any], text: str) -> str:
         """They told me where they are after asking for jobs near them: save it, then search."""

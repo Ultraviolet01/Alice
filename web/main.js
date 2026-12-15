@@ -220,7 +220,7 @@
 
 // Fade page content out under the floating nav once the page has been scrolled.
 (function () {
-  const update = () => document.body.classList.toggle('scrolled', window.scrollY > 24);
+  const update = () => document.body.classList.toggle('scrolled', window.scrollY > 0);
   window.addEventListener('scroll', update, { passive: true });
   update();
 })();

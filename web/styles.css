@@ -63,15 +63,23 @@ h1, h2, h3, p { margin: 0; }
 .glow > * { position: relative; z-index: 1; }
 
 /* Content dissolves into the page colour as it scrolls up under the nav */
+/* On phones the page runs under the status bar (viewport-fit=cover), so the fade starts at the very top
+   and stays solid down past the status bar, and the area under the status bar is always covered. */
+body { padding-top: env(safe-area-inset-top, 0px); padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
 body::before {
-  content: ""; position: fixed; top: 0; left: 0; right: 0; height: 120px; z-index: 40; pointer-events: none;
-  background: linear-gradient(to bottom, var(--bg) 0%, var(--bg) 35%, rgba(243,247,239,0) 100%);
+  content: ""; position: fixed; top: 0; left: 0; right: 0; z-index: 40; pointer-events: none;
+  height: calc(120px + env(safe-area-inset-top, 0px));
+  background: linear-gradient(to bottom, var(--bg) 0, var(--bg) calc(42px + env(safe-area-inset-top, 0px)), rgba(243,247,239,0) 100%);
   opacity: 0; transition: opacity .25s;
 }
 body.scrolled::before { opacity: 1; }
+body::after {
+  content: ""; position: fixed; top: 0; left: 0; right: 0; z-index: 60; pointer-events: none;
+  height: env(safe-area-inset-top, 0px); background: var(--bg);
+}
 
 /* Nav */
-.nav-wrap { position: sticky; top: 16px; z-index: 50; padding: 0 24px; }
+.nav-wrap { position: sticky; top: calc(16px + env(safe-area-inset-top, 0px)); z-index: 50; padding: 0 24px; }
 .nav {
   width: fit-content; max-width: 100%; margin: 16px auto 0; display: flex; align-items: center; gap: 22px;
   background: rgba(255,255,255,0.85); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
@@ -330,7 +338,7 @@ details[open] .faq-ic::after { transform: translate(-50%, -50%) rotate(0deg); }
   .diff-arrow .mobile-only { display: block !important; }
   .container, .narrow { width: calc(100% - 40px); }
 
-  .nav-wrap { top: 10px; padding: 0 12px; }
+  .nav-wrap { top: calc(10px + env(safe-area-inset-top, 0px)); padding: 0 12px; }
   .nav { padding: 8px 8px 8px 18px; flex-wrap: wrap; border-radius: 26px; }
   .nav-toggle { display: inline-flex; }
   .nav-cta { display: none; }

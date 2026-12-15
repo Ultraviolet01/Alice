@@ -24,7 +24,8 @@ they want. Reply with JSON only, with exactly these keys:
 }"""
 
 EXTRACT_RESUME = EXTRACT.replace(
-    "Turn the user's onboarding answers into a structured profile. Use only what they said",
+    "Turn the user's onboarding answers into a structured profile. Use only what they said. For desired_roles, "
+    "use what they asked for, or if they didn't say, the entry-level roles their training best fits",
     "Turn the text of the user's CV/resume (and any onboarding answers given) into a structured profile. "
     "Use only what the CV and answers say. For desired_roles, use what they asked for, or if they didn't say, "
     "the roles their CV best fits",

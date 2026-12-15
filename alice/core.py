@@ -612,7 +612,8 @@ class Alice:
         if not jobs and exclude_seen:
             return ("That's all the new matches I have for you right now; you've seen the best ones. "
                     "Try \"find\" with other words, e.g. \"find "
-                    + ((user["profile"].get("desired_roles") or ["remote customer support"])[0]).lower()
+                    + ((user["profile"].get("desired_roles") or user["profile"].get("search_keywords")
+                       or ["remote customer support"])[0]).lower()
                     + "\", or check again tomorrow.")
         if not jobs:
             return ("I couldn't find matching opportunities right now. Try different words, e.g. "

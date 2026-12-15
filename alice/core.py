@@ -609,6 +609,11 @@ class Alice:
         if not jobs and local:
             return (f"I couldn't find on-site or hybrid jobs in {place} for that right now. Most of my sources "
                     "list remote jobs, so send \"find remote\" plus a role to see those, or try again tomorrow.")
+        if not jobs and exclude_seen:
+            return ("That's all the new matches I have for you right now; you've seen the best ones. "
+                    "Try \"find\" with other words, e.g. \"find "
+                    + ((user["profile"].get("desired_roles") or ["remote customer support"])[0]).lower()
+                    + "\", or check again tomorrow.")
         if not jobs:
             return ("I couldn't find matching opportunities right now. Try different words, e.g. "
                     "\"find remote customer support\", or check again later.")
@@ -1175,7 +1180,9 @@ class Alice:
         kind = (arg.split() or ["interview"])[0].lower()
         if kind not in prompts.PRACTICE_TYPES:
             return ["Which kind? \"practice interview\", \"practice client\", \"practice salary\" or \"practice networking\"."]
-        roles = user["profile"].get("desired_roles") or ["entry-level role"]
+        prof = user["profile"]
+        roles = prof.get("desired_roles") or [f"entry-level {k} role" for k in (prof.get("search_keywords") or [])[:1]] \
+            or ["entry-level role"]
         role = " ".join(arg.split()[1:]) or roles[0]
         session = {"type": kind, "role": role, "history": []}
         data = await self._practice_llm(user, session)

@@ -44,7 +44,7 @@ flowchart LR
 
     subgraph Ext["External services"]
         LLM["LLM: Groq with fallbacks<br/>(any OpenAI-compatible API)"]
-        JOBS["Job sources: Remotive, Arbeitnow,<br/>Himalayas, Remote OK, We Work Remotely,<br/>Jobicy, Jooble, JSearch, Greenhouse,<br/>Lever, Ashby, Hacker News"]
+        JOBS["Job sources: Remotive, Arbeitnow,<br/>Himalayas, Remote OK, We Work Remotely,<br/>Jobicy, Jooble, JSearch, MyJobMag, Greenhouse,<br/>Lever, Ashby, Hacker News"]
     end
 
     Chat <-->|messages| CORE
@@ -147,6 +147,7 @@ Then fill in `.env`:
    that's wrong only logs a warning. At start-up the logs show "Job source check" with how many jobs
    each source returned, so you can see which ones answered.
 5. **WhatsApp (optional).** See below.
+   **MyJobMag (automatic, Nigeria only).** Alice reads MyJobMag's public XML job feed (cached for an hour) for users whose country is Nigeria. Each job shows MyJobMag as the source and links back to its page. No key needed; remove `myjobmag` from `JOB_SOURCES` to turn it off.
 
 Run it:
 

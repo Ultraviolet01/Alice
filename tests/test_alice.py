@@ -95,6 +95,15 @@ WWR_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
 </item>
 </channel></rss>"""
 
+MYJOBMAG_XML = """<?xml version="1.0" encoding="iso-8859-1"?><rss version="2.0"><channel><title>MyJobMag</title>
+<item><title><![CDATA[Data Analyst at Acme Nigeria Ltd]]></title><industry><![CDATA[ICT / Telecommunication]]></industry>
+<link><![CDATA[https://www.myjobmag.com/jobs/data-analyst-at-acme-nigeria-ltd]]></link>
+<guid isPermaLink="false"><![CDATA[https://www.myjobmag.com/jobs/data-analyst-at-acme-nigeria-ltd]]></guid>
+<pubDate>Fri, 11 Dec 2026 07:59:11 GMT</pubDate><description><![CDATA[Acme works with data, SQL and Excel.]]></description></item>
+<item><title><![CDATA[Receptionist]]></title><link><![CDATA[https://www.myjobmag.com/jobs/receptionist]]></link>
+<pubDate>Fri, 11 Dec 2026 07:00:00 GMT</pubDate><description><![CDATA[Front desk.]]></description></item>
+</channel></rss>"""
+
 JOBICY = {"jobCount": 2, "jobs": [
     {"id": 501, "url": "https://jobicy.com/jobs/501-junior-ui-designer", "jobSlug": "501-junior-ui-designer",
      "jobTitle": "Junior UI Designer &amp; Illustrator", "companyName": "Pixel Nest", "jobIndustry": ["Design &amp; Multimedia"],
@@ -160,6 +169,8 @@ def extra_sources_transport(calls: list[str]) -> httpx.MockTransport:
             return httpx.Response(200, content=WWR_RSS, headers={"content-type": "application/rss+xml"})
         if request.url.host == "jobicy.com":
             return httpx.Response(200, json=JOBICY)
+        if request.url.host == "www.myjobmag.com":
+            return httpx.Response(200, content=MYJOBMAG_XML.encode("latin-1"), headers={"content-type": "application/xml"})
         if request.url.host == "boards-api.greenhouse.io":
             if request.url.path == "/v1/boards/acmeco/jobs":
                 return httpx.Response(200, json=GREENHOUSE)
@@ -957,6 +968,23 @@ class ExtraSourcesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(jobs[1].job_type, "contract")
         await self.jobs.jobicy()  # cached: Jobicy asks for at most one fetch an hour
         self.assertEqual(sum("jobicy.com" in c for c in self.calls), 1)
+
+    async def test_myjobmag_feed(self):
+        jobs = await self.jobs.myjobmag()
+        first = jobs[0]
+        self.assertEqual((first.title, first.company, first.source), ("Data Analyst", "Acme Nigeria Ltd", "MyJobMag"))
+        self.assertEqual(first.url, "https://www.myjobmag.com/jobs/data-analyst-at-acme-nigeria-ltd")  # links back
+        self.assertEqual((first.location, first.posted, first.tags), ("Nigeria", "2026-12-11", ["ICT / Telecommunication"]))
+        self.assertEqual((jobs[1].title, jobs[1].company), ("Receptionist", ""))
+        await self.jobs.myjobmag()  # cached
+        self.assertEqual(sum("myjobmag.com" in c for c in self.calls), 1)
+
+    async def test_myjobmag_only_for_nigeria(self):
+        profile = {"skills": ["SQL"], "desired_roles": ["data analyst"]}
+        await self.jobs.candidates({**profile, "location": "Accra, Ghana"})
+        self.assertFalse(any("myjobmag.com" in c for c in self.calls))
+        await self.jobs.candidates({**profile, "location": "Lagos, Nigeria"})
+        self.assertTrue(any("myjobmag.com" in c for c in self.calls))
 
     async def test_startup_boards(self):
         jobs = await self.jobs.startup_boards()

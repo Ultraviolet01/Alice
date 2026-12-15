@@ -56,6 +56,7 @@ JSEARCH_STOP_AT = 10  # stop calling JSearch when this few requests are left thi
 HIMALAYAS_TTL = 12 * 3600
 REMOTEOK_TTL = 6 * 3600
 WWR_TTL = 6 * 3600
+MYJOBMAG_TTL = 3600
 JOBICY_TTL = 6 * 3600
 BOARD_TTL = 6 * 3600
 HN_TTL = 6 * 3600
@@ -360,6 +361,39 @@ class JobSearch:
             return out
         return await self._cached("wwr", WWR_TTL, fetch)
 
+    async def myjobmag(self) -> list[Job]:
+        """MyJobMag's public XML feed of Nigerian jobs (published for reuse; each listing links back to MyJobMag)."""
+        async def fetch() -> list[Job]:
+            r = await self._client.get("https://www.myjobmag.com/jobsxml.xml")
+            r.raise_for_status()
+            root = ET.fromstring(r.content)
+            out = []
+            for item in root.iter("item"):
+                def text(tag: str) -> str:
+                    return (item.findtext(tag) or "").strip()
+                raw_title = html.unescape(text("title"))
+                title, _, company = raw_title.rpartition(" at ")
+                if not title:
+                    title, company = raw_title, ""
+                try:
+                    posted = email.utils.parsedate_to_datetime(text("pubDate")).date().isoformat()
+                except (TypeError, ValueError):
+                    posted = ""
+                link = text("link") or text("guid")
+                out.append(Job(
+                    id=f"myjobmag:{text('guid') or link}",
+                    title=title,
+                    company=company,
+                    location="Nigeria",
+                    url=link,  # the MyJobMag listing, where people apply
+                    source="MyJobMag",
+                    posted=posted,
+                    tags=[t for t in (text("industry"),) if t],
+                    description=strip_html(text("description"))[:3000],
+                ))
+            return out
+        return await self._cached("myjobmag", MYJOBMAG_TTL, fetch)
+
     async def jobicy(self) -> list[Job]:
         async def fetch() -> list[Job]:
             r = await self._client.get("https://jobicy.com/api/jobs", params={"count": 100})
@@ -538,6 +572,8 @@ class JobSearch:
             if country:  # a place search, so it only helps when we know where they are
                 jobs += await self.jsearch(" ".join(terms[:2]) or "graduate",
                                            ", ".join(x for x in (city, country) if x), COUNTRY_CODES.get(country, ""))
+        if "myjobmag" in settings.job_sources and place_of(profile)[1] == "Nigeria":
+            jobs += await self.myjobmag()  # a Nigeria-only feed, so only for people there
         if "himalayas" in settings.job_sources:
             jobs += await self.himalayas(terms[0] if terms else "entry level", country_of(location))
         if "remoteok" in settings.job_sources:

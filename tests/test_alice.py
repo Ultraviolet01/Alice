@@ -458,7 +458,7 @@ class AliceTest(AliceBase):
         jobs = await self.jobs.jsearch("data analyst", "Lagos, Nigeria", "ng")
         self.assertEqual(jobs[0].title, "Data Analyst")
         self.assertEqual(jobs[0].source, "MyJobMag")  # credits the board that really lists it
-        self.assertEqual(jobs[0].location, "Lagos, NG")
+        self.assertEqual(jobs[0].location, "Lagos, Nigeria")
         self.assertEqual(jobs[0].url, "https://www.myjobmag.com/job/data-analyst")
         await self.jobs.jsearch("data analyst", "Lagos, Nigeria", "ng")
         self.assertEqual(sum("jsearch" in c for c in self.http_calls), 1)  # the second call came from the cache

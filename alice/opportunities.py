@@ -248,7 +248,9 @@ class JobSearch:
             r.raise_for_status()
             out = []
             for j in (r.json().get("data") or {}).get("jobs", []):
-                where = ", ".join(x for x in (j.get("job_city"), j.get("job_state"), j.get("job_country")) if x)
+                country = {"NG": "Nigeria", "GH": "Ghana", "KE": "Kenya", "ZA": "South Africa"}.get(
+                    str(j.get("job_country") or ""), j.get("job_country"))
+                where = ", ".join(dict.fromkeys(x for x in (j.get("job_city"), j.get("job_state"), country) if x))
                 types = j.get("job_employment_types") or []
                 out.append(Job(
                     id=f"jsearch:{j.get('job_id')}",

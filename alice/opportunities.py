@@ -9,6 +9,7 @@ Sources:
   as the source, fetch at most ~4 times a day. We cache the feed for 6 hours.
 - Arbeitnow (no key): mostly Europe/remote. Cached for 1 hour.
 - Jooble (free key per country site, e.g. ng.jooble.org for Nigeria): local jobs.
+- JSearch (RapidAPI, free plan 200 requests a month): Google-for-Jobs listings from local boards such as MyJobMag.
 - Himalayas (no key): remote jobs with the countries each one accepts. Terms: show
   a visible credit with a link to himalayas.app, send people to `applicationLink`,
   don't pass the jobs on to other job boards. Data refreshes daily; cached 12 hours.
@@ -50,6 +51,8 @@ log = logging.getLogger(__name__)
 REMOTIVE_TTL = 6 * 3600
 ARBEITNOW_TTL = 3600
 JOOBLE_TTL = 3600
+JSEARCH_TTL = 12 * 3600
+JSEARCH_STOP_AT = 10  # stop calling JSearch when this few requests are left this month
 HIMALAYAS_TTL = 12 * 3600
 REMOTEOK_TTL = 6 * 3600
 WWR_TTL = 6 * 3600
@@ -113,6 +116,8 @@ class JobSearch:
         self._client = client or httpx.AsyncClient(timeout=30, headers={"User-Agent": "AliceCareerBot/0.1"})
         self._cache: dict[str, tuple[float, list[Job]]] = {}
         self.status: dict[str, str] = {}  # last result per source, for the start-up check
+        self._jsearch_day = ("", 0)  # (date, requests made that day)
+        self._jsearch_left: int | None = None  # requests left this month, from JSearch's own header
 
     # ---- sources ------------------------------------------------------------
     async def _cached(self, key: str, ttl: float, fetch) -> list[Job]:
@@ -125,6 +130,8 @@ class JobSearch:
             err = str(e)
             if settings.jooble_api_key:
                 err = err.replace(settings.jooble_api_key, "<key>")  # Jooble puts the key in the address
+            if settings.jsearch_api_key:
+                err = err.replace(settings.jsearch_api_key, "<key>")
             log.warning("job source %s failed: %s", key, err)
             self.status[key] = f"failed ({err[:120]})"
             return hit[1] if hit else []
@@ -208,6 +215,56 @@ class JobSearch:
                 ))
             return out
         return await self._cached(f"jooble:{keywords}|{location}", JOOBLE_TTL, fetch)
+
+    async def jsearch(self, keywords: str, place: str, country_code: str) -> list[Job]:
+        """Listings from Google for Jobs through JSearch. Cached for 12 hours and capped per day, because the free
+        plan is only 200 requests a month."""
+        if not settings.jsearch_api_key or not keywords:
+            return []
+        query = f"{keywords} in {place}" if place else keywords
+        key = f"jsearch:{query.lower()}|{country_code}"
+        hit = self._cache.get(key)
+        if hit and time.time() - hit[0] < JSEARCH_TTL:
+            return hit[1]
+        today = dt.date.today().isoformat()
+        day, used = self._jsearch_day
+        used = used if day == today else 0
+        if used >= settings.jsearch_daily_limit or (
+                self._jsearch_left is not None and self._jsearch_left <= JSEARCH_STOP_AT):
+            return hit[1] if hit else []
+        self._jsearch_day = (today, used + 1)
+
+        async def fetch() -> list[Job]:
+            params = {"query": query, "num_pages": "1", "date_posted": "month"}
+            if country_code:
+                params["country"] = country_code
+            r = await self._client.get(
+                "https://jsearch.p.rapidapi.com/search-v2", params=params,
+                headers={"x-rapidapi-host": "jsearch.p.rapidapi.com", "x-rapidapi-key": settings.jsearch_api_key})
+            left = r.headers.get("X-RateLimit-Requests-Remaining")
+            if left and left.isdigit():
+                self._jsearch_left = int(left)
+            r.raise_for_status()
+            out = []
+            for j in (r.json().get("data") or {}).get("jobs", []):
+                where = ", ".join(x for x in (j.get("job_city"), j.get("job_state"), j.get("job_country")) if x)
+                types = j.get("job_employment_types") or []
+                out.append(Job(
+                    id=f"jsearch:{j.get('job_id')}",
+                    title=strip_html(j.get("job_title", "")),
+                    company=j.get("employer_name") or "",
+                    location=where or ("Remote" if j.get("job_is_remote") else ""),
+                    url=j.get("job_apply_link") or "",
+                    source=j.get("job_publisher") or "Google Jobs",  # the board that really lists it, e.g. MyJobMag
+                    job_type=", ".join(t.replace("_", " ").title() for t in types) if types else "",
+                    salary=j.get("job_salary_string") or "",
+                    posted=(j.get("job_posted_at_datetime_utc") or "")[:10],
+                    description=strip_html(j.get("job_description", "")),
+                    remote=bool(j.get("job_is_remote")),
+                    searched_place=place,
+                ))
+            return out
+        return await self._cached(key, JSEARCH_TTL, fetch)
 
     async def himalayas(self, keywords: str, country: str = "") -> list[Job]:
         async def get(params: dict[str, str]) -> httpx.Response:
@@ -476,6 +533,11 @@ class JobSearch:
             if len(found) < 5 and len(terms) > 1:
                 found += await self.jooble(terms[0], country or location)  # fewer words, more results
             jobs += found
+        if "jsearch" in settings.job_sources and settings.jsearch_api_key:
+            city, country = place_of(profile)
+            if country:  # a place search, so it only helps when we know where they are
+                jobs += await self.jsearch(" ".join(terms[:2]) or "graduate",
+                                           ", ".join(x for x in (city, country) if x), COUNTRY_CODES.get(country, ""))
         if "himalayas" in settings.job_sources:
             jobs += await self.himalayas(terms[0] if terms else "entry level", country_of(location))
         if "remoteok" in settings.job_sources:
@@ -574,6 +636,11 @@ COUNTRIES = {c.lower(): c for c in (
     "China", "Japan", "South Korea", "Singapore", "Malaysia", "Indonesia", "Philippines", "Vietnam",
     "Thailand", "Australia", "New Zealand", "United Arab Emirates", "Saudi Arabia", "Qatar", "Israel",
 )}
+# Two-letter country codes JSearch wants.
+COUNTRY_CODES = {"Nigeria": "ng", "Ghana": "gh", "Kenya": "ke", "South Africa": "za", "United Kingdom": "gb",
+                 "United States": "us", "Canada": "ca", "India": "in", "Uganda": "ug", "Tanzania": "tz",
+                 "Rwanda": "rw", "Egypt": "eg", "Germany": "de", "France": "fr", "Australia": "au"}
+
 # Jooble's country sites, so a Jooble job counts as being in that country.
 JOOBLE_COUNTRY = {"ng": "Nigeria", "gh": "Ghana", "ke": "Kenya", "za": "South Africa", "uk": "United Kingdom",
                   "us": "United States", "ca": "Canada", "de": "Germany", "in": "India", "eg": "Egypt"}

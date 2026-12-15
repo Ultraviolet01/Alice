@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["JOOBLE_API_KEY"] = "test-key"
+os.environ["JSEARCH_API_KEY"] = "test-js-key"
 
 import httpx  # noqa: E402
 
@@ -183,6 +184,11 @@ REMOTIVE_URLS = [j["url"] for j in REMOTIVE["jobs"]]
 # The fixtures are dated December 2026. Pin "today" so the freshness check doesn't
 # start dropping them as the real date moves on.
 opportunities._today = lambda: dt.date(2026, 12, 13)
+JSEARCH = {"status": "OK", "data": {"jobs": [
+    {"job_id": "abc", "job_title": "Data Analyst", "employer_name": "Dangote", "job_city": "Lagos", "job_country": "NG",
+     "job_publisher": "MyJobMag", "job_apply_link": "https://www.myjobmag.com/job/data-analyst", "job_is_remote": False,
+     "job_employment_types": ["FULLTIME"], "job_posted_at_datetime_utc": "2026-12-10T00:00:00.000Z",
+     "job_description": "Analyse data with SQL and Excel.", "job_salary_string": ""}], "cursor": "x"}}
 OTHER_URLS = [ARBEITNOW["data"][0]["url"], JOOBLE["jobs"][0]["link"]]
 
 
@@ -198,6 +204,9 @@ def mock_transport(calls: list[str]) -> httpx.MockTransport:
             body = json.loads(request.content)
             assert body["location"], "Jooble needs a location"
             return httpx.Response(200, json=JOOBLE)
+        if "jsearch" in request.url.host:
+            assert request.headers["x-rapidapi-key"] == "test-js-key"
+            return httpx.Response(200, json=JSEARCH, headers={"X-RateLimit-Requests-Remaining": "150"})
         return httpx.Response(404)
     return httpx.MockTransport(handler)
 
@@ -433,6 +442,32 @@ class AliceTest(AliceBase):
         jobs = await self.jobs.jooble("ui designer", "Nigeria")
         self.assertEqual(jobs[0].title, "Graphic & UI Designer")
         self.assertEqual(jobs[0].url, "https://ng.jooble.org/desc/99")
+
+    async def test_jsearch_parsing_and_cache(self):
+        jobs = await self.jobs.jsearch("data analyst", "Lagos, Nigeria", "ng")
+        self.assertEqual(jobs[0].title, "Data Analyst")
+        self.assertEqual(jobs[0].source, "MyJobMag")  # credits the board that really lists it
+        self.assertEqual(jobs[0].location, "Lagos, NG")
+        self.assertEqual(jobs[0].url, "https://www.myjobmag.com/job/data-analyst")
+        await self.jobs.jsearch("data analyst", "Lagos, Nigeria", "ng")
+        self.assertEqual(sum("jsearch" in c for c in self.http_calls), 1)  # the second call came from the cache
+
+    async def test_jsearch_daily_limit_and_low_quota(self):
+        with mock.patch.object(opportunities.settings, "jsearch_daily_limit", 1):
+            await self.jobs.jsearch("data analyst", "Lagos, Nigeria", "ng")
+            self.assertEqual(await self.jobs.jsearch("nurse", "Lagos, Nigeria", "ng"), [])  # over the daily limit
+        self.assertEqual(sum("jsearch" in c for c in self.http_calls), 1)
+        self.jobs._jsearch_day = ("", 0)
+        self.jobs._jsearch_left = 5  # JSearch says the month's quota is nearly used up
+        self.assertEqual(await self.jobs.jsearch("nurse", "Lagos, Nigeria", "ng"), [])
+        self.assertEqual(sum("jsearch" in c for c in self.http_calls), 1)
+
+    async def test_jsearch_key_never_logged(self):
+        def boom(request):
+            return httpx.Response(500, json={})
+        jobs = opportunities.JobSearch(httpx.AsyncClient(transport=httpx.MockTransport(boom)))
+        self.assertEqual(await jobs.jsearch("data analyst", "Lagos, Nigeria", "ng"), [])
+        self.assertNotIn("test-js-key", " ".join(jobs.status.values()))
 
     async def test_proposal_from_last_results(self):
         await self.onboard()

@@ -44,7 +44,7 @@ flowchart LR
 
     subgraph Ext["External services"]
         LLM["LLM: Groq with fallbacks<br/>(any OpenAI-compatible API)"]
-        JOBS["Job sources: Remotive, Arbeitnow,<br/>Himalayas, Remote OK, We Work Remotely,<br/>Jobicy, Jooble, Greenhouse, Lever,<br/>Ashby, Hacker News"]
+        JOBS["Job sources: Remotive, Arbeitnow,<br/>Himalayas, Remote OK, We Work Remotely,<br/>Jobicy, Jooble, JSearch, Greenhouse,<br/>Lever, Ashby, Hacker News"]
     end
 
     Chat <-->|messages| CORE
@@ -134,6 +134,11 @@ Then fill in `.env`:
 4. **Jooble key (optional, for Nigerian listings).** Request a free key at ng.jooble.org/api/about and
    put it in `JOOBLE_API_KEY`. Each Jooble site has its own key: set `JOOBLE_HOST` to the site the key came from (`ng.jooble.org` by default, or `jooble.org` for a main-site key). Without it, Alice uses
    the other sources, which are mostly remote jobs.
+   **JSearch key (optional, more local listings).** Subscribe to JSearch on RapidAPI (the free plan is 200
+   requests a month) and put the key in `JSEARCH_API_KEY`. It returns Google-for-Jobs listings, including
+   Nigerian boards such as MyJobMag, and each job names the board that lists it. To make the free quota last,
+   results are cached for 12 hours, Alice makes at most `JSEARCH_DAILY_LIMIT` requests a day (6 by default),
+   and it stops when 10 requests are left in the month. It only runs for users whose country Alice knows.
    Himalayas is searched with the user's country, so it favours remote roles open to Nigeria.
    **Startup job pages:** `STARTUP_BOARDS` lists the startups whose own job pages Alice reads, as
    `ats:board=Company`, comma-separated. `ats` is `greenhouse`, `lever` or `ashby`, and `board` is

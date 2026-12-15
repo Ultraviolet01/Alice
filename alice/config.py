@@ -26,7 +26,7 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
-DEFAULT_JOB_SOURCES = "remotive,arbeitnow,jooble,himalayas,remoteok,weworkremotely,jobicy,startups,hn"
+DEFAULT_JOB_SOURCES = "remotive,arbeitnow,jooble,jsearch,himalayas,remoteok,weworkremotely,jobicy,startups,hn"
 # A starting list of startups that hire remotely. Change it with STARTUP_BOARDS; a wrong name only logs a warning.
 DEFAULT_STARTUP_BOARDS = (
     "greenhouse:gitlab=GitLab,greenhouse:vercel=Vercel,greenhouse:figma=Figma,"
@@ -98,7 +98,7 @@ class Settings:
         return [p for p in (self.llm, self.llm_fallback, self.llm_zai, self.llm_nvidia) if p.configured]
 
     # Job sources: comma-separated subset of
-    # remotive,arbeitnow,jooble,himalayas,remoteok,weworkremotely,jobicy,startups,hn
+    # remotive,arbeitnow,jooble,jsearch,himalayas,remoteok,weworkremotely,jobicy,startups,hn
     job_sources: list[str] = field(default_factory=lambda: [
         s.strip().lower() for s in _env("JOB_SOURCES", DEFAULT_JOB_SOURCES).split(",") if s.strip()
     ])
@@ -110,6 +110,10 @@ class Settings:
     jooble_api_key: str = field(default_factory=lambda: _env("JOOBLE_API_KEY"))
     # Each Jooble site has its own key: ng.jooble.org = Nigeria, jooble.org = the main site (searches by location).
     jooble_host: str = field(default_factory=lambda: _env("JOOBLE_HOST", "ng.jooble.org"))
+    # JSearch (RapidAPI): Google-for-Jobs listings, including Nigerian boards. The free plan is 200 requests a month.
+    jsearch_api_key: str = field(default_factory=lambda: _env("JSEARCH_API_KEY"))
+    # Most JSearch requests Alice makes in one day, so the free monthly quota lasts.
+    jsearch_daily_limit: int = field(default_factory=lambda: int(_env("JSEARCH_DAILY_LIMIT", "6")))
 
     telegram_token: str = field(default_factory=lambda: _env("TELEGRAM_BOT_TOKEN"))
 

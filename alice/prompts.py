@@ -13,7 +13,8 @@ EXTRACT = STYLE + """
 
 Turn the user's onboarding answers into a structured profile. Use only what they said; leave a field
 empty if they didn't say it. The intro answer is free text that may mix study, skills and the work
-they want. Reply with JSON only, with exactly these keys:
+they want. For desired_roles, use what they asked for, or if they didn't say, the entry-level roles their
+training best fits. Reply with JSON only, with exactly these keys:
 {
   "name": "", "background": "course of study or training and where", "skills": [],
   "experience_level": "student | graduate | entry | junior | mid",
@@ -24,8 +25,7 @@ they want. Reply with JSON only, with exactly these keys:
 }"""
 
 EXTRACT_RESUME = EXTRACT.replace(
-    "Turn the user's onboarding answers into a structured profile. Use only what they said. For desired_roles, "
-    "use what they asked for, or if they didn't say, the entry-level roles their training best fits",
+    "Turn the user's onboarding answers into a structured profile. Use only what they said",
     "Turn the text of the user's CV/resume (and any onboarding answers given) into a structured profile. "
     "Use only what the CV and answers say. For desired_roles, use what they asked for, or if they didn't say, "
     "the roles their CV best fits",

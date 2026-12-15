@@ -16,6 +16,9 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <!-- A solid strip touching the top edge. Safari on iPhone (iOS 26) fills the area under the status bar
+       with the colour of a fixed element at the top, so page content no longer shows through there. -->
+  <div class="top-edge" aria-hidden="true"></div>
   <!-- Icons: paths in the style of Lucide (ISC licence), drawn at 24px with a 2px stroke. -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <defs>

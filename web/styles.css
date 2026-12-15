@@ -73,9 +73,11 @@ body::before {
   opacity: 0; transition: opacity .25s;
 }
 body.scrolled::before { opacity: 1; }
-body::after {
-  content: ""; position: fixed; top: 0; left: 0; right: 0; z-index: 60; pointer-events: none;
-  height: env(safe-area-inset-top, 0px); background: var(--bg);
+/* A real element, not a pseudo-element: Safari on iPhone samples fixed elements at the top edge (by hit-testing,
+   which skips pseudo-elements and pointer-events: none) and extends their solid background-color under the status bar. */
+.top-edge {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 60;
+  height: calc(14px + env(safe-area-inset-top, 0px)); background-color: #f3f7ef;
 }
 
 /* Nav */

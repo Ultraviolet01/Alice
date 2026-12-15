@@ -132,6 +132,13 @@ SLASH_COMMANDS = {"find", "jobs", "search", "opportunities", "profile", "menu", 
                   "daily", "timezone", "tz", "privacy", "update", "portfolio", "proposal", "email", "reset"}
 
 
+def good_name(text: str) -> bool:
+    """A real name, not a command, link or long message."""
+    t = text.strip()
+    return bool(t) and not t.startswith("/") and "http" not in t.lower() and len(t) <= 60 \
+        and len(t.split()) <= 5 and button_command(t) is None and any(c.isalpha() for c in t)
+
+
 def button_command(text: str) -> str | None:
     """'🔍 Find jobs' (a button tap) -> 'find'. None if the text isn't a button label."""
     label = re.sub(r"^[^A-Za-z]+", "", text or "").strip().lower()
@@ -448,6 +455,8 @@ class Alice:
         return [ONBOARDING[0][1]]
 
     def _resume_onboarding(self, user: dict[str, Any]) -> list[str]:
+        if not good_name(user["profile"].get("name") or ""):
+            return self._start_onboarding(user)  # a command or link was saved as their name: ask again
         name = user["profile"].get("name") or "there"
         step = max(1, min(user["onboarding_step"], len(ONBOARDING) - 1))
         question = ONBOARDING[step][1].format(name=name)
@@ -478,6 +487,10 @@ class Alice:
         profile = dict(user["profile"])
         raw = dict(profile.get("_raw", {}))
         field = ONBOARDING[step][0]
+        retry = self._onboarding_retry(field, text, profile, raw)
+        if retry:
+            self.db.update_user(user["user_key"], profile=profile)  # keeps that I already asked for more
+            return [retry]
         raw[field] = text
         profile["_raw"] = raw
         if field == "name":
@@ -498,6 +511,29 @@ class Alice:
             generated,
             NEXT_STEPS,
         ]
+
+    def _onboarding_retry(self, field: str, text: str, profile: dict[str, Any], raw: dict[str, Any]) -> str:
+        """A reply that doesn't answer the setup question: say why and ask again, keeping what I have."""
+        name = profile.get("name") or "there"
+        if text.startswith("/") or button_command(text):
+            if field == "name":
+                return "Let's finish setting you up first, it takes a minute. What's your name?"
+            return "Let's finish setting you up first, it takes a minute.\n\n" + re.sub(
+                r"^Nice to meet you, [^!]*! ", "", ONBOARDING[[f for f, _ in ONBOARDING].index(field)][1].format(name=name))
+        if field == "name" and not good_name(text):
+            return "What should I call you? Just your name, e.g. \"Ada\"."
+        if field == "intro":
+            links = re.findall(r"https?://\S+", text)
+            words = re.sub(r"https?://\S+", " ", text).split()
+            if links and len(words) < 6:
+                return ("I can't open links, so I can't read that. Send your CV as a PDF or Word file, "
+                        "or paste the text of it here.")
+            if len(words) < 6 and not raw.get("_asked_more"):
+                raw["_asked_more"] = True
+                profile["_raw"] = raw
+                return (f"Tell me a bit more, {name}, so I can find the right jobs: what you studied or "
+                        "trained in, your skills, and the kind of work you want. Or send your CV as a PDF or Word file.")
+        return ""
 
     async def _extract_profile(self, raw: dict[str, str]) -> dict[str, Any]:
         intro = raw.get("intro", "")

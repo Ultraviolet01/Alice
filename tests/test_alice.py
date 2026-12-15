@@ -518,6 +518,22 @@ class AliceTest(AliceBase):
         self.assertIn("Score", end)
         self.assertEqual(self.db.get_user("telegram:1")["state"], "ready")
 
+    async def test_onboarding_ignores_commands_links_and_thin_answers(self):
+        await self.say("/start")
+        self.assertIn("finish setting you up", (await self.say("/find"))[0])
+        self.assertIn("name", (await self.say("https://example.com/cv"))[0])
+        self.assertIn("Clara", (await self.say("Clara Vance"))[0])
+        self.assertIn("can't open links", (await self.say("https://share.gemini.google/abc"))[0])
+        self.assertIn("a bit more", (await self.say("Clara Vance"))[0])
+        user = self.db.get_user("telegram:1")
+        self.assertEqual((user["onboarding_step"], user["profile"]["name"]), (1, "Clara Vance"))
+        self.assertIn("city", (await self.say("Nursing graduate, BSN, skilled in patient care and charting, want a hospital job"))[0])
+
+    async def test_bad_saved_name_restarts_onboarding(self):
+        await self.say("/start")
+        self.db.update_user("telegram:1", profile={"name": "/find"}, onboarding_step=1)
+        self.assertIn("What's your name?", (await self.say("/start"))[0])
+
     async def test_slash_command_leaves_practice(self):
         await self.onboard()
         await self.say("practice interview")

@@ -38,7 +38,7 @@ import re
 import time
 import asyncio
 import xml.etree.ElementTree as ET
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 import httpx
@@ -61,6 +61,10 @@ JOBICY_TTL = 6 * 3600
 BOARD_TTL = 6 * 3600
 HN_TTL = 6 * 3600
 HN_SOURCE = "Hacker News: Who is hiring"
+# The job cache keeps at most this many searches. Keys include user search words, so without a cap
+# it would grow for as long as the bot runs.
+CACHE_MAX = 300
+CACHE_KEEP = 24 * 3600  # nothing is cached longer than a day (the longest TTL is 12 hours)
 
 # Shown under every listing, so each source gets the visible credit and link back
 # its terms ask for.
@@ -116,6 +120,7 @@ class JobSearch:
     def __init__(self, client: httpx.AsyncClient | None = None):
         self._client = client or httpx.AsyncClient(timeout=30, headers={"User-Agent": "AliceCareerBot/0.1"})
         self._cache: dict[str, tuple[float, list[Job]]] = {}
+        self._inflight: dict[str, asyncio.Future] = {}  # searches on their way, so two users share one request
         self.status: dict[str, str] = {}  # last result per source, for the start-up check
         self._jsearch_day = ("", 0)  # (date, requests made that day)
         self._jsearch_left: int | None = None  # requests left this month, from JSearch's own header
@@ -125,6 +130,20 @@ class JobSearch:
         hit = self._cache.get(key)
         if hit and time.time() - hit[0] < ttl:
             return hit[1]
+        running = self._inflight.get(key)
+        if running:  # the same search is already on its way: wait for it instead of asking twice
+            return await asyncio.shield(running)
+        task = asyncio.ensure_future(self._fetch_into_cache(key, hit, fetch))
+        self._inflight[key] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if task.done():
+                self._inflight.pop(key, None)
+            else:
+                task.add_done_callback(lambda _t: self._inflight.pop(key, None))
+
+    async def _fetch_into_cache(self, key: str, hit, fetch) -> list[Job]:
         try:
             jobs = await fetch()
         except Exception as e:  # network or format problems shouldn't break the bot
@@ -137,8 +156,20 @@ class JobSearch:
             self.status[key] = f"failed ({err[:120]})"
             return hit[1] if hit else []
         self._cache[key] = (time.time(), jobs)
+        self._prune_cache()
         self.status[key] = f"{len(jobs)} jobs"
         return jobs
+
+    def _prune_cache(self, now: float | None = None) -> None:
+        """Drop searches older than a day, then the oldest ones while there are more than CACHE_MAX."""
+        if len(self._cache) <= CACHE_MAX:
+            return
+        now = now if now is not None else time.time()
+        for key in [k for k, (at, _) in self._cache.items() if now - at > CACHE_KEEP]:
+            del self._cache[key]
+        if len(self._cache) > CACHE_MAX:
+            for key, _ in sorted(self._cache.items(), key=lambda kv: kv[1][0])[:len(self._cache) - CACHE_MAX]:
+                del self._cache[key]
 
     async def remotive(self) -> list[Job]:
         async def fetch() -> list[Job]:
@@ -554,40 +585,46 @@ class JobSearch:
     async def candidates(self, profile: dict[str, Any], query: str = "") -> list[Job]:
         terms = search_terms(profile, query)
         location = profile.get("location") or settings.default_location
-        jobs: list[Job] = []
-        if "remotive" in settings.job_sources:
-            jobs += await self.remotive()
-        if "arbeitnow" in settings.job_sources:
-            jobs += await self.arbeitnow()
-        if "jooble" in settings.job_sources:
+        city, country = place_of(profile)
+
+        async def jooble() -> list[Job]:
             # Jooble searches server-side; use the top few terms as keywords.
             words = " ".join(terms[:3]) or "graduate"
             found = await self.jooble(words, location)
-            city, country = place_of(profile)
             if city and country and len(found) < 8:
                 found += await self.jooble(words, country)  # few jobs in their city: look across the country
             if len(found) < 5 and len(terms) > 1:
                 found += await self.jooble(terms[0], country or location)  # fewer words, more results
-            jobs += found
-        if "jsearch" in settings.job_sources and settings.jsearch_api_key:
-            city, country = place_of(profile)
-            if country:  # a place search, so it only helps when we know where they are
-                jobs += await self.jsearch(" ".join(terms[:2]) or "graduate",
-                                           ", ".join(x for x in (city, country) if x), COUNTRY_CODES.get(country, ""))
-        if "myjobmag" in settings.job_sources and place_of(profile)[1] == "Nigeria":
-            jobs += await self.myjobmag()  # a Nigeria-only feed, so only for people there
-        if "himalayas" in settings.job_sources:
-            jobs += await self.himalayas(terms[0] if terms else "entry level", country_of(location))
-        if "remoteok" in settings.job_sources:
-            jobs += await self.remoteok()
-        if "weworkremotely" in settings.job_sources:
-            jobs += await self.weworkremotely()
-        if "jobicy" in settings.job_sources:
-            jobs += await self.jobicy()
-        if "startups" in settings.job_sources:
-            jobs += await self.startup_boards()
-        if "hn" in settings.job_sources:
-            jobs += await self.hn_hiring()
+            return found
+
+        sources = settings.job_sources
+        calls = []  # in the same order as before, so ties and duplicates resolve the same way
+        if "remotive" in sources:
+            calls.append(self.remotive())
+        if "arbeitnow" in sources:
+            calls.append(self.arbeitnow())
+        if "jooble" in sources:
+            calls.append(jooble())
+        if "jsearch" in sources and settings.jsearch_api_key and country:
+            # A place search, so it only helps when we know where they are.
+            calls.append(self.jsearch(" ".join(terms[:2]) or "graduate",
+                                      ", ".join(x for x in (city, country) if x), COUNTRY_CODES.get(country, "")))
+        if "myjobmag" in sources and country == "Nigeria":
+            calls.append(self.myjobmag())  # a Nigeria-only feed, so only for people there
+        if "himalayas" in sources:
+            calls.append(self.himalayas(terms[0] if terms else "entry level", country_of(location)))
+        if "remoteok" in sources:
+            calls.append(self.remoteok())
+        if "weworkremotely" in sources:
+            calls.append(self.weworkremotely())
+        if "jobicy" in sources:
+            calls.append(self.jobicy())
+        if "startups" in sources:
+            calls.append(self.startup_boards())
+        if "hn" in sources:
+            calls.append(self.hn_hiring())
+        # All sources at once: a cold first search waits for the slowest one, not for all of them in turn.
+        jobs: list[Job] = [j for found in await asyncio.gather(*calls) for j in found]
         jobs = dedupe([j for j in jobs if j.url.startswith("http") and is_fresh(j)])
         remote = remote_wanted(profile, query)
         if remote is not None:
@@ -851,19 +888,34 @@ TYPE_WORDS = {
 }
 
 
+def has_word(word: str, text: str) -> bool:
+    """'intern' in 'UX Intern' or 'Interns wanted', but not in 'Internet' or 'International'.
+    Whole words only (a plural s is allowed), so short terms like 'ai' or 'r' don't match inside other words."""
+    word = word.strip().lower()
+    if not word:
+        return False
+    return re.search(r"(?<![a-z0-9])" + re.escape(word) + r"s?(?![a-z0-9])", text.lower()) is not None
+
+
+def has_word_start(word: str, text: str) -> bool:
+    """'design' in 'Designer': a word that starts with it."""
+    word = word.strip().lower()
+    return bool(word) and re.search(r"(?<![a-z0-9])" + re.escape(word), text.lower()) is not None
+
+
 def job_kinds(job: Job) -> set[str]:
     """What kind of opportunity a listing is, from its type field and title. Empty if unclear."""
     text = f"{job.job_type} {job.title}".lower()
-    return {kind for kind, words in TYPE_WORDS.items() if any(w in text for w in words)}
+    return {kind for kind, words in TYPE_WORDS.items() if any(has_word(w, text) for w in words)}
 
 
 def wanted_types(profile: dict[str, Any], query: str = "") -> set[str]:
     """The kinds the user asked for. A query that names a kind overrides the profile."""
-    from_query = {k for k, words in TYPE_WORDS.items() if any(w in query.lower() for w in words)}
+    from_query = {k for k, words in TYPE_WORDS.items() if any(has_word(w, query) for w in words)}
     if from_query:
         return from_query
     raw = " ".join(map(str, profile.get("opportunity_types") or [])).lower()
-    return {k for k, words in TYPE_WORDS.items() if any(w in raw for w in words)}
+    return {k for k, words in TYPE_WORDS.items() if any(has_word(w, raw) for w in words)}
 
 
 def filter_by_type(jobs: list[Job], wanted: set[str], minimum: int = 3) -> list[Job]:
@@ -915,13 +967,13 @@ def score_job(job: Job, terms: list[str], profile: dict[str, Any]) -> float:
         words = [w for w in re.split(r"[\s/,]+", term) if w and w not in STOPWORDS]
         if not words:
             continue
-        if term in title:
+        if has_word(term, title):
             score += 6 * weight
-        elif all(w in title for w in words):
+        elif all(has_word(w, title) for w in words):
             score += 4 * weight
-        elif any(len(w) > 3 and w in title for w in words):
+        elif any(len(w) > 3 and has_word_start(w, title) for w in words):
             score += 1.5 * weight
-        if term in tags:
+        if has_word(term, tags):
             score += 2 * weight
         if re.search(r"\b" + re.escape(term) + r"\b", desc):
             score += 1 * weight
@@ -960,8 +1012,10 @@ async def rank_jobs(llm: LLM, profile: dict[str, Any], jobs: list[Job], n: int =
     shortlist = jobs[:max(12, n * 3)]
     if not shortlist:
         return []
+    # The jobs come from a cache that every user shares, so never write on them: copy, then fill in "why".
+    fallback = [replace(j, why="") for j in shortlist[:n]]
     if not llm.available:
-        return shortlist[:n]
+        return fallback
     listing = "\n".join(
         f"{i + 1}. {j.title} | {j.company} | {j.location} | {j.job_type} | {j.description[:300]}"
         for i, j in enumerate(shortlist)
@@ -974,20 +1028,19 @@ async def rank_jobs(llm: LLM, profile: dict[str, Any], jobs: list[Job], n: int =
                                         + f"LISTINGS:\n{listing}"},
         ], temperature=0.2, max_tokens=max(700, n * 120))
     except LLMError:
-        return shortlist[:n]
+        return fallback
     picked: list[Job] = []
     for p in data.get("picks", []) if isinstance(data.get("picks"), list) else []:
         try:
             idx = int(p.get("n")) - 1
         except (TypeError, ValueError, AttributeError):
             continue
-        if 0 <= idx < len(shortlist) and shortlist[idx] not in picked:
-            job = shortlist[idx]
-            job.why = re.sub(r"\s*[\u2014\u2013]\s*", ", ", str(p.get("why", "")))[:200]
-            picked.append(job)
+        if 0 <= idx < len(shortlist) and all(j.id != shortlist[idx].id for j in picked):
+            why = re.sub(r"\s*[\u2014\u2013]\s*", ", ", str(p.get("why", "")))[:200]
+            picked.append(replace(shortlist[idx], why=why))
         if len(picked) >= n:
             break
-    return picked if isinstance(data.get("picks"), list) else shortlist[:n]
+    return picked if isinstance(data.get("picks"), list) else fallback
 
 
 def profile_brief(profile: dict[str, Any]) -> str:

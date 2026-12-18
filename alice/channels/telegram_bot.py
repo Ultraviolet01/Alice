@@ -11,7 +11,7 @@ from ..core import BUTTON_ROWS, Alice
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
-from . import DeliveryError, plain_text, split_message, telegram_html
+from . import DeliveryError, plain_text, telegram_chunks, telegram_html
 
 log = logging.getLogger(__name__)
 
@@ -35,14 +35,15 @@ MAIN_BUTTONS = ReplyKeyboardMarkup(BUTTON_ROWS, resize_keyboard=True, is_persist
 async def send_formatted(bot, chat_id: int, text: str, reply_markup=None) -> None:
     """Send with Telegram formatting; if Telegram can't parse it, send the plain text instead.
     reply_markup (the buttons) goes on the last chunk."""
-    chunks = split_message(text, 3500)  # room for the HTML tags
+    chunks = telegram_chunks(text)  # each one fits Telegram's limit after it becomes HTML
     for n, chunk in enumerate(chunks):
         markup = reply_markup if n == len(chunks) - 1 else None
         try:
             await bot.send_message(chat_id=chat_id, text=telegram_html(chunk), parse_mode=ParseMode.HTML,
                                    disable_web_page_preview=True, reply_markup=markup)
         except BadRequest as e:
-            if "parse" not in str(e).lower() and "entit" not in str(e).lower():
+            reason = str(e).lower()
+            if "parse" not in reason and "entit" not in reason and "too long" not in reason:
                 raise
             await bot.send_message(chat_id=chat_id, text=plain_text(chunk), disable_web_page_preview=True,
                                    reply_markup=markup)
@@ -57,7 +58,9 @@ def buttons_for(alice: Alice, chat_id) -> object | None:
 
 
 def build_application(alice: Alice, token: str) -> Application:
-    app = Application.builder().token(token).build()
+    # Answer several people at once: one slow AI reply must not hold up everyone else.
+    # Alice itself makes each person's own messages wait their turn.
+    app = Application.builder().token(token).concurrent_updates(True).build()
 
     async def reply_all(update: Update, replies: list[str]) -> None:
         chat_id = update.effective_chat.id
@@ -98,6 +101,18 @@ def build_application(alice: Alice, token: str) -> Application:
             await update.message.reply_text(
                 "For your privacy I only chat one-to-one. Message me directly to get started."
             )
+
+    async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+        # Anything that fails outside Alice.handle (a file download, a send): log it and tell the person.
+        log.error("Telegram update failed", exc_info=context.error)
+        chat = getattr(update, "effective_chat", None)
+        if chat is not None:
+            try:
+                await chat.send_message("Sorry, something went wrong on my side. Please try again.")
+            except TelegramError:
+                pass
+
+    app.add_error_handler(on_error)
 
     private = filters.ChatType.PRIVATE
     app.add_handler(MessageHandler(private & filters.TEXT, on_text))  # commands included; Alice parses them

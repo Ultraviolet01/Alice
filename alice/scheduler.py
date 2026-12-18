@@ -12,7 +12,7 @@ import datetime as dt
 import logging
 from typing import Awaitable, Callable
 
-from .channels import DeliveryError
+from .channels import DeliveryError, mask_id
 from .config import settings
 from .core import Alice
 
@@ -77,20 +77,20 @@ async def tick(alice: Alice, senders: dict[str, Sender], now: dt.datetime | None
             if now.timestamp() - last > WHATSAPP_WINDOW:
                 # Outside the free window a paid template would be needed, so skip today.
                 alice.skip_digest_today(user, day)
-                log.info("skipped WhatsApp digest for %s (outside 24h window)", user["user_key"])
+                log.info("skipped WhatsApp digest for %s (outside 24h window)", mask_id(user["user_key"]))
                 continue
         if sent:
             await asyncio.sleep(settings.daily_stagger_seconds)  # stay under free-tier rate limits
         try:
             digest = await alice.prepare_digest(user, now)
         except Exception:
-            log.exception("couldn't build digest for %s", user["user_key"])
+            log.exception("couldn't build digest for %s", mask_id(user["user_key"]))
             _note_failure(alice, user, day, permanent=False)
             continue
         try:
             await deliver(send, user["chat_id"], digest.text, backoff=backoff)
         except DeliveryError as e:
-            log.warning("digest delivery failed for %s: %s", user["user_key"], e)
+            log.warning("digest delivery failed for %s: %s", mask_id(user["user_key"]), e)
             _note_failure(alice, user, day, permanent=e.permanent)
             continue
         alice.confirm_digest(user, digest)
@@ -105,7 +105,7 @@ def _note_failure(alice: Alice, user: dict, day: str, permanent: bool) -> None:
     if permanent or _failed_rounds[key] >= MAX_FAILED_ROUNDS:
         alice.skip_digest_today(user, day)
         _failed_rounds.pop(key, None)
-        log.warning("giving up on today's digest for %s", user["user_key"])
+        log.warning("giving up on today's digest for %s", mask_id(user["user_key"]))
 
 
 async def checkin_tick(alice: Alice, senders: dict[str, Sender], now: dt.datetime | None = None,
@@ -131,7 +131,7 @@ async def checkin_tick(alice: Alice, senders: dict[str, Sender], now: dt.datetim
         try:
             await deliver(send, user["chat_id"], checkin.text, backoff=backoff)
         except DeliveryError as e:
-            log.warning("check-in delivery failed for %s: %s", user["user_key"], e)
+            log.warning("check-in delivery failed for %s: %s", mask_id(user["user_key"]), e)
             alice.skip_checkin_today(user, checkin.day)  # try again tomorrow, or when they write
             continue
         alice.confirm_checkin(user, checkin)

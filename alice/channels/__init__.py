@@ -46,6 +46,28 @@ LABEL = re.compile(r"^(Headline|About|Key skills|Highlights|Roles to target|Next
 BOLD = re.compile(r"\*\*([^*\n]+)\*\*")
 
 
+TELEGRAM_LIMIT = 4096
+
+
+def telegram_chunks(text: str, limit: int = 3500) -> list[str]:
+    """Split for Telegram so each chunk still fits after it becomes HTML: escaping turns & into &amp;
+    and < into &lt;, so a chunk of 3500 characters can grow past Telegram's 4096 limit."""
+    out = []
+    for chunk in split_message(text, limit):
+        if len(telegram_html(chunk)) <= TELEGRAM_LIMIT or limit <= 500:
+            out.append(chunk)
+        else:
+            out += telegram_chunks(chunk, limit // 2)
+    return out
+
+
+def mask_id(chat_id: str) -> str:
+    """'2348031234567' -> '...4567': enough to tell users apart in the logs without logging phone numbers."""
+    chat_id = str(chat_id or "")
+    channel, sep, number = chat_id.rpartition(":")
+    return f"{channel}{sep}...{number[-4:]}" if len(number) > 4 else chat_id
+
+
 def telegram_html(text: str) -> str:
     """Telegram HTML: bold headings, profile labels and commands, bullet dots. One font throughout."""
     out = html.escape(text or "", quote=False)

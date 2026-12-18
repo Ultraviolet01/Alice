@@ -1,9 +1,13 @@
 """Alice's brain. Channel-agnostic: Telegram and WhatsApp both call Alice.handle()."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import datetime as dt
 import logging
 import re
+import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -177,10 +181,18 @@ def place_answer(answer: str) -> str:
     return ", ".join(parts[:3])[:80]
 
 
+NEGATION = re.compile(r"\b(no|not|nope|don't|dont|won't|rather not)\b")
+
+
 def says_yes_to_remote(answer: str) -> bool:
     """'Ilorin, yes remote' -> True. 'Kano, no remote' or 'Lagos, not open to remote' -> False.
-    Whole words only, so a place like Kano doesn't read as a no."""
-    return not re.search(r"\b(no|not|nope|don't|dont|won't|rather not)\b", answer.lower())
+    Whole words only, so a place like Kano doesn't read as a no. When they mention remote work, only
+    that part of the answer counts, so 'Nnewi, not far from Onitsha, yes remote' is a yes."""
+    parts = [p for p in re.split(r"[,;\n]|\band\b|\bbut\b", answer.lower()) if p.strip()]
+    about_remote = [p for p in parts if "remote" in p]
+    if about_remote:
+        return not any(NEGATION.search(p) for p in about_remote)
+    return not NEGATION.search(answer.lower())
 
 
 def provider_hosts() -> str:
@@ -238,12 +250,78 @@ def merge_profile(profile: dict[str, Any], updates: dict[str, Any]) -> dict[str,
     return out
 
 
+def said_link(value: Any, said: str) -> str | None:
+    """The link in value, but only if it is really in what the user wrote (their message or CV),
+    so a link the model made up never gets saved as their portfolio."""
+    given = find_urls(str(value or ""))
+    if not given:
+        return None
+    wrote = {u.lower().rstrip("/") for u in find_urls(said or "")}
+    return given[0] if given[0].lower().rstrip("/") in wrote else None
+
+
+SLOW_DOWN = "You're sending messages faster than I can answer. Give me a minute, then send your message again."
+DAILY_LIMIT_REACHED = ("That's all the messages I can answer for you today, so free AI limits last for everyone. "
+                       "Talk tomorrow!")
+
+
 class Alice:
     def __init__(self, db: DB, llm: LLM, jobs: JobSearch, research: Researcher | None = None):
         self.db = db
         self.llm = llm
         self.jobs = jobs
         self._research = research
+        # One message per user at a time: two messages (or a message and the daily update) must not
+        # both read the profile, wait on the AI, and then overwrite each other's changes.
+        self._locks: dict[str, list] = {}  # user_key -> [lock, number of tasks using it]
+        # Rate limits, kept in memory: they only need to hold back bursts and runaway use.
+        self.per_minute = settings.rate_limit_per_minute
+        self.per_day = settings.daily_message_limit
+        self._recent: dict[str, deque] = {}
+        self._today: dict[str, tuple[str, int]] = {}
+        self._warned: dict[str, str] = {}
+
+    @contextlib.asynccontextmanager
+    async def _user_lock(self, key: str):
+        entry = self._locks.setdefault(key, [asyncio.Lock(), 0])
+        entry[1] += 1
+        try:
+            async with entry[0]:
+                yield
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0:
+                self._locks.pop(key, None)
+
+    def _rate_limited(self, key: str, now: float) -> list[str] | None:
+        """None if this message can be answered. Otherwise the reply to send instead (once per minute or
+        per day; after that, an empty list, so a flood of messages doesn't get a flood of replies)."""
+        if self.per_minute > 0:
+            recent = self._recent.setdefault(key, deque())
+            while recent and now - recent[0] >= 60:
+                recent.popleft()
+            if len(recent) >= self.per_minute:
+                window = f"m{int(recent[0])}"
+                if self._warned.get(key) == window:
+                    return []
+                self._warned[key] = window
+                return [SLOW_DOWN]
+        if self.per_day > 0:
+            day = dt.datetime.fromtimestamp(now, dt.timezone.utc).date().isoformat()
+            seen_day, count = self._today.get(key, (day, 0))
+            count = count if seen_day == day else 0
+            if count >= self.per_day:
+                if self._warned.get(key) == f"d{day}":
+                    return []
+                self._warned[key] = f"d{day}"
+                return [DAILY_LIMIT_REACHED]
+            self._today[key] = (day, count + 1)
+        if self.per_minute > 0:
+            self._recent[key].append(now)
+        if len(self._recent) > 5000:  # forget people who haven't written in the last minute
+            for k in [k for k, q in self._recent.items() if not q or now - q[-1] >= 60]:
+                self._recent.pop(k, None)
+        return None
 
     @property
     def research(self) -> Researcher:
@@ -253,6 +331,14 @@ class Alice:
 
     # ------------------------------------------------------------------ entry
     async def handle(self, channel: str, chat_id: str, text: str, now: float | None = None) -> list[str]:
+        key = f"{channel}:{chat_id}"
+        limited = self._rate_limited(key, now if now is not None else time.time())
+        if limited is not None:
+            return limited
+        async with self._user_lock(key):
+            return await self._handle(channel, chat_id, text, now)
+
+    async def _handle(self, channel: str, chat_id: str, text: str, now: float | None = None) -> list[str]:
         user = self.db.get_or_create_user(channel, str(chat_id))
         key = user["user_key"]
         self.db.update_user(key, last_inbound_at=now if now is not None else dt.datetime.now().timestamp())
@@ -287,6 +373,15 @@ class Alice:
     async def handle_document(self, channel: str, chat_id: str, filename: str, data: bytes,
                               mime: str = "", now: float | None = None) -> list[str]:
         """A user sent a file. Treat it as a CV: read it, update the profile, regenerate it."""
+        key = f"{channel}:{chat_id}"
+        limited = self._rate_limited(key, now if now is not None else time.time())
+        if limited is not None:
+            return limited
+        async with self._user_lock(key):
+            return await self._handle_document(channel, chat_id, filename, data, mime, now)
+
+    async def _handle_document(self, channel: str, chat_id: str, filename: str, data: bytes,
+                               mime: str = "", now: float | None = None) -> list[str]:
         user = self.db.get_or_create_user(channel, str(chat_id))
         key = user["user_key"]
         self.db.update_user(key, last_inbound_at=now if now is not None else dt.datetime.now().timestamp())
@@ -316,6 +411,12 @@ class Alice:
             {"role": "user", "content": (f"ONBOARDING ANSWERS:\n{answers}\n\n" if answers else "") + f"CV TEXT:\n{text}"},
         ], temperature=0.1, max_tokens=700)
         structured = {k: v for k, v in structured.items() if k in PROFILE_KEYS}
+        if structured.get("portfolio"):  # only a link that is really in their CV, never one the model wrote
+            vetted = said_link(structured["portfolio"], text)
+            if vetted:
+                structured["portfolio"] = vetted
+            else:
+                structured.pop("portfolio")
         was_new = user["state"] in ("new", "onboarding")
         base = {} if was_new else {k: v for k, v in user["profile"].items() if k != "_raw"}
         if raw.get("name"):
@@ -353,7 +454,7 @@ class Alice:
                 self.db.update_user(user["user_key"], state="ready", pending={})
                 user = self.db.get_user(user["user_key"])
             text = button
-        cmd, _, arg = text.lstrip("/").partition(" ")
+        cmd, arg = (re.split(r"\s+", text.lstrip("/"), maxsplit=1) + [""])[:2]  # "find\nmore" too
         cmd = cmd.lower().split("@")[0]  # Telegram adds @botname in groups
         arg = arg.strip()
         key = user["user_key"]
@@ -555,7 +656,10 @@ class Alice:
         except LLMError:
             return fallback
         data = {k: v for k, v in data.items() if k in PROFILE_KEYS and k != "portfolio"}
-        out = merge_profile(fallback, data) if not data.get("skills") else merge_profile({}, data)
+        # The model's lists replace my rough word lists, but what they told me directly (where they are,
+        # whether they'd work remotely) stays unless the model has something better.
+        base = fallback if not data.get("skills") else {k: v for k, v in fallback.items() if k not in LIST_KEYS}
+        out = merge_profile(base, data)
         found = pick_portfolio(intro)
         if found:
             out["portfolio"] = found
@@ -578,6 +682,12 @@ class Alice:
             {"role": "user", "content": f"PROFILE:\n{profile_brief(user['profile'])}\n\nThe user says (save this): {text}"},
         ], temperature=0.1, max_tokens=400)
         remember = data.get("remember") if isinstance(data.get("remember"), dict) else {}
+        if remember.get("portfolio"):
+            vetted = said_link(remember["portfolio"], text)
+            if vetted:
+                remember["portfolio"] = vetted
+            else:
+                remember.pop("portfolio")  # only a link the user really wrote
         if not any(v not in (None, "", []) for v in remember.values()):
             remember = {"notes_add": [text]}
         profile = merge_profile(user["profile"], remember)
@@ -650,6 +760,8 @@ class Alice:
         return picked
 
     def _record_shown(self, user: dict[str, Any], jobs: list[Job], now: dt.datetime | None = None) -> None:
+        if self.db.get_user(user["user_key"]) is None:
+            return
         self.db.update_user(user["user_key"], last_results=[j.to_dict() for j in jobs])
         self.db.mark_jobs_seen(user["user_key"], [j.id for j in jobs])
         now = now or self._now()
@@ -891,8 +1003,15 @@ class Alice:
         if not t:
             return "Tell me a time, e.g. \"daily 08:00\" or \"daily 7:30pm\"."
         tz = user.get("timezone") or settings.default_timezone
-        self.db.update_user(user["user_key"], daily_time=t, timezone=tz)
-        msg = f"Done. Every day at {t} ({tz}) I'll send you new opportunities that match you."
+        local = self._now().astimezone(self._user_tz({**user, "timezone": tz}))
+        fields: dict[str, Any] = {"daily_time": t, "timezone": tz}
+        starts = ""
+        if local.strftime("%H:%M") >= t and user.get("last_daily_date") != local.date().isoformat():
+            # That time has already passed today: start tomorrow rather than sending one right now.
+            fields["last_daily_date"] = local.date().isoformat()
+            starts = " The first one comes tomorrow."
+        self.db.update_user(user["user_key"], **fields)
+        msg = f"Done. Every day at {t} ({tz}) I'll send you new opportunities that match you.{starts}"
         if user["channel"] == "whatsapp":
             msg += ("\n\nNote: WhatsApp only lets me message you within 24 hours of your last message, "
                     "so reply to me at least once a day to keep the updates coming.")
@@ -944,6 +1063,8 @@ class Alice:
 
     def confirm_digest(self, user: dict[str, Any], digest: "Digest") -> None:
         """The digest reached the user: record the day, the jobs shown and the message."""
+        if self.db.get_user(user["user_key"]) is None:
+            return  # they deleted their data while it was on its way: record nothing
         self.db.update_user(user["user_key"], last_daily_date=digest.day)
         if digest.checkin:  # before recording today's jobs, which become tomorrow's question
             self._mark_asked(user["user_key"], digest.checkin)
@@ -1076,6 +1197,8 @@ class Alice:
 
     def confirm_checkin(self, user: dict[str, Any], checkin: Checkin) -> None:
         """A standalone check-in reached the user."""
+        if self.db.get_user(user["user_key"]) is None:
+            return
         self._mark_asked(user["user_key"], checkin)
         self.db.add_message(user["user_key"], "assistant", checkin.text)
 
@@ -1250,10 +1373,9 @@ class Alice:
         )
         remember = data.get("remember") if isinstance(data.get("remember"), dict) else {}
         if remember.get("portfolio"):
-            said = {u.lower().rstrip("/") for u in find_urls(text)}
-            given = find_urls(str(remember["portfolio"]))
-            if given and given[0].lower().rstrip("/") in said:
-                remember["portfolio"] = given[0]
+            vetted = said_link(remember["portfolio"], text)
+            if vetted:
+                remember["portfolio"] = vetted
             else:
                 remember.pop("portfolio")  # only a link the user really wrote
         if remember:

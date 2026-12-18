@@ -712,8 +712,9 @@ class AliceTest(AliceBase):
 
     async def test_digest_only_marked_after_delivery(self):
         await self.onboard()
-        await self.say("daily 08:00")
         lagos = dt.timezone(dt.timedelta(hours=1))
+        with mock.patch.object(self.alice, "_now", return_value=dt.datetime(2026, 12, 14, 7, 0, tzinfo=lagos)):
+            await self.say("daily 08:00")  # set before 08:00, so today's update is still due
         now = dt.datetime(2026, 12, 14, 8, 5, tzinfo=lagos)
         attempts = []
 
@@ -1781,3 +1782,214 @@ class SelfTestFixesTest(AliceBase):
         await self.say("find react developer")
         self.assertTrue(seen and "SEARCH: react developer" in seen[-1])
         self.assertIn('Never use their name, "he"', __import__("alice.opportunities", fromlist=["x"]).RANK_PROMPT)
+
+
+class ReviewFixesTest(AliceBase):
+    """Fixes for the faults confirmed from the Dec 18 code review."""
+
+    async def test_telegram_answers_people_concurrently_and_reports_errors(self):
+        from alice.channels.telegram_bot import build_application
+        app = build_application(self.alice, "123:ABC")
+        self.assertGreater(app.concurrent_updates, 1)
+        self.assertTrue(app.error_handlers)
+
+    async def test_one_users_messages_dont_overwrite_each_other(self):
+        import asyncio
+        await self.onboard()
+        orig = self.llm.chat
+
+        async def slow(messages, **kw):
+            user = messages[-1]["content"]
+            if "save this" in user:
+                await asyncio.sleep(0.05)
+                return json.dumps({"reply": "", "remember": {"skills_add": [user.rsplit(" ", 1)[-1]]},
+                                   "action": "none", "args": {}})
+            return await orig(messages, **kw)
+        self.llm.chat = slow
+        await asyncio.gather(self.say("update I learned Rust"), self.say("update I learned Kotlin"))
+        skills = self.db.get_user("telegram:1")["profile"]["skills"]
+        self.assertIn("Rust", skills)
+        self.assertIn("Kotlin", skills)
+
+    async def test_rate_limit_per_minute_and_per_day(self):
+        from alice.core import DAILY_LIMIT_REACHED, SLOW_DOWN
+        self.alice.per_minute, self.alice.per_day = 3, 5
+        t = 1_800_000_000.0
+        for i in range(3):
+            self.assertNotIn(SLOW_DOWN, await self.alice.handle("telegram", "9", "hi", now=t + i))
+        self.assertEqual(await self.alice.handle("telegram", "9", "hi", now=t + 3), [SLOW_DOWN])
+        self.assertEqual(await self.alice.handle("telegram", "9", "hi", now=t + 4), [])  # no reply flood
+        self.assertNotIn(SLOW_DOWN, await self.alice.handle("telegram", "8", "hi", now=t + 4))  # others unaffected
+        self.assertNotEqual(await self.alice.handle("telegram", "9", "hi", now=t + 70), [SLOW_DOWN])
+        await self.alice.handle("telegram", "9", "hi", now=t + 71)
+        self.assertEqual(await self.alice.handle("telegram", "9", "hi", now=t + 140), [DAILY_LIMIT_REACHED])
+        self.assertEqual(await self.alice.handle("telegram", "9", "hi", now=t + 200), [])
+
+    async def test_ranker_never_shows_another_users_why(self):
+        job = Job(id="j1", title="Clinic Nurse", company="X", location="Remote", url="https://x.example/1",
+                  source="t", remote=True)
+
+        class Picks(FakeLLM):
+            async def chat(self, messages, **kw):
+                return json.dumps({"picks": [{"n": 1, "why": "Your nursing degree fits."}]})
+
+        class Down(FakeLLM):
+            async def chat(self, messages, **kw):
+                from alice.llm import LLMError
+                raise LLMError("busy")
+        first = await opportunities.rank_jobs(Picks(), {"name": "A"}, [job], n=1)
+        self.assertEqual(first[0].why, "Your nursing degree fits.")
+        self.assertEqual(job.why, "")  # the shared, cached job is never written on
+        second = await opportunities.rank_jobs(Down(), {"name": "B"}, [job], n=1)
+        self.assertEqual(second[0].why, "")
+
+    def test_kinds_and_scores_match_whole_words(self):
+        def job(title, job_type=""):
+            return Job(id=title, title=title, company="X", location="Remote", url="https://x", source="t",
+                       job_type=job_type, remote=True)
+        self.assertEqual(job_kinds(job("Internet Marketing Manager")), set())
+        self.assertEqual(job_kinds(job("International Sales Rep")), set())
+        self.assertEqual(job_kinds(job("Gigabit Network Engineer")), set())
+        self.assertEqual(job_kinds(job("UX Design Intern")), {"internship"})
+        self.assertEqual(job_kinds(job("Interns wanted: design")), {"internship"})
+        self.assertEqual(job_kinds(job("Designer", "full_time")), {"full-time"})
+        self.assertEqual(wanted_types({}, "international sales"), set())
+        prof = {"location": "Remote", "remote_ok": True}
+        for term, title in (("r", "Senior Accountant"), ("ai", "Retail Assistant"), ("ui", "Building Inspector")):
+            self.assertEqual(opportunities.score_job(job(title), [term], prof), 0, (term, title))
+        self.assertGreater(opportunities.score_job(job("AI Engineer"), ["ai"], prof), 0)
+        self.assertGreater(opportunities.score_job(job("Junior UI Designer"), ["ui designer"], prof), 0)
+        self.assertGreater(opportunities.score_job(job("Product Designer"), ["design"], prof), 0)
+
+    async def test_portfolio_only_from_links_the_user_wrote(self):
+        orig = self.llm.chat
+
+        async def chat(messages, **kw):
+            system, user = messages[0]["content"], messages[-1]["content"]
+            if system.startswith(prompts.EXTRACT_RESUME[:60]) and "CV TEXT" in user:
+                return json.dumps({"name": "Ada", "skills": ["Python"], "desired_roles": ["data analyst"],
+                                   "location": "Lagos, Nigeria", "portfolio": "https://github.com/made-up"})
+            if system.startswith(prompts.AGENT) and "save this" in user:
+                return json.dumps({"reply": "", "remember": {"portfolio": "https://behance.net/invented"},
+                                   "action": "none", "args": {}})
+            return await orig(messages, **kw)
+        self.llm.chat = chat
+        cv = make_pdf("Ada Obi Python SQL Excel data analyst graduate University of Ilorin dashboards " * 3)
+        await self.say("/start")
+        await self.alice.handle_document("telegram", "1", "cv.pdf", cv, "application/pdf")
+        self.assertIsNone(self.db.get_user("telegram:1")["profile"].get("portfolio"))
+        await self.say("update I finished a design course")
+        self.assertIsNone(self.db.get_user("telegram:1")["profile"].get("portfolio"))
+        await self.say("update my portfolio is https://behance.net/invented")
+        self.assertEqual(self.db.get_user("telegram:1")["profile"].get("portfolio"), "https://behance.net/invented")
+
+    async def test_onboarding_keeps_location_when_model_leaves_it_out(self):
+        orig = self.llm.chat
+
+        async def chat(messages, **kw):
+            if messages[0]["content"] == prompts.EXTRACT:
+                return json.dumps({"background": "bootcamp", "skills": ["Figma"], "desired_roles": ["ui designer"]})
+            return await orig(messages, **kw)
+        self.llm.chat = chat
+        await self.onboard()
+        profile = self.db.get_user("telegram:1")["profile"]
+        self.assertEqual(profile["location"], "Ilorin, Nigeria")
+        self.assertTrue(profile["remote_ok"])
+        self.assertEqual(profile["skills"], ["Figma"])  # the model's skills, not my rough word list
+
+    async def test_command_on_its_own_line(self):
+        await self.onboard()
+        await self.say("find")
+        calls = len(self.llm.calls)
+        reply = (await self.say("find\nmore"))[0]
+        self.assertNotIn("agent", self.llm.calls[calls:])
+        self.assertTrue("opportunit" in reply or "new matches" in reply, reply)
+
+    async def test_job_cache_is_capped_and_shares_requests(self):
+        import asyncio
+        fetches = []
+
+        async def fetch():
+            fetches.append(1)
+            await asyncio.sleep(0.02)
+            return []
+        await asyncio.gather(*(self.jobs._cached("same", 60, fetch) for _ in range(5)))
+        self.assertEqual(len(fetches), 1)  # five searches at once, one request
+        with mock.patch.object(opportunities, "CACHE_MAX", 3):
+            for i in range(6):
+                self.jobs._cache[f"k{i}"] = (1000.0 + i, [])
+            self.jobs._prune_cache(now=1000.0 + 10)
+        self.assertLessEqual(len(self.jobs._cache), 3)
+        self.assertIn("k5", self.jobs._cache)  # the newest are kept
+
+    async def test_sources_are_asked_at_the_same_time(self):
+        import asyncio
+        import time as _time
+        from alice.config import settings
+
+        async def slow():
+            await asyncio.sleep(0.2)
+            return []
+        with mock.patch.object(settings, "job_sources", ["remotive", "arbeitnow", "remoteok", "jobicy"]), \
+                mock.patch.object(self.jobs, "remotive", slow), mock.patch.object(self.jobs, "arbeitnow", slow), \
+                mock.patch.object(self.jobs, "remoteok", slow), mock.patch.object(self.jobs, "jobicy", slow):
+            start = _time.monotonic()
+            await self.jobs.candidates({"skills": ["figma"]})
+        self.assertLess(_time.monotonic() - start, 0.6)
+
+    def test_telegram_chunks_fit_after_escaping(self):
+        from alice.channels import TELEGRAM_LIMIT, telegram_chunks, telegram_html
+        for text in ("&" * 3400, "Tom & Jerry <b> " * 300, "a" * 9000):
+            chunks = telegram_chunks(text)
+            self.assertTrue(all(len(telegram_html(c)) <= TELEGRAM_LIMIT for c in chunks))
+            self.assertEqual("".join(chunks).replace("\n", ""), text.replace("\n", "").replace("\n\n", ""))
+
+    async def test_whatsapp_refuses_big_files_before_reading_them(self):
+        from alice.channels.whatsapp import FileTooLarge, WhatsApp
+
+        def handler(request):
+            if request.url.host == "media.example":
+                return httpx.Response(200, content=b"x" * 5000)
+            if request.url.path.endswith("/big"):
+                return httpx.Response(200, json={"url": "https://media.example/big", "file_size": 20_000_000})
+            if request.url.path.endswith("/nosize"):
+                return httpx.Response(200, json={"url": "https://media.example/nosize"})
+            return httpx.Response(404)
+        wa = WhatsApp(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        with self.assertRaises(FileTooLarge):
+            await wa.download_media("big")
+        with self.assertRaises(FileTooLarge):
+            await wa.download_media("nosize", limit=1000)
+        self.assertEqual(len(await wa.download_media("nosize")), 5000)
+        await wa.client.aclose()
+
+    async def test_deleted_user_stays_deleted_when_a_digest_lands(self):
+        await self.onboard()
+        user = self.db.get_user("telegram:1")
+        digest = await self.alice.prepare_digest(user)
+        await self.say("reset confirm")
+        self.alice.confirm_digest(user, digest)
+        conn = self.db._conn
+        for table in ("users", "seen_jobs", "messages"):
+            self.assertEqual(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
+
+    async def test_daily_time_already_passed_starts_tomorrow(self):
+        await self.onboard()
+        lagos = dt.timezone(dt.timedelta(hours=1))
+        evening = dt.datetime(2026, 12, 14, 22, 0, tzinfo=lagos)
+        with mock.patch.object(self.alice, "_now", return_value=evening):
+            reply = (await self.say("daily 08:00"))[0]
+        self.assertIn("first one comes tomorrow", reply)
+        user = self.db.get_user("telegram:1")
+        self.assertFalse(self.alice.is_daily_due(user, evening))
+        self.assertTrue(self.alice.is_daily_due(user, evening + dt.timedelta(hours=10, minutes=5)))
+
+    def test_remote_answer_reads_the_remote_part(self):
+        self.assertTrue(says_yes_to_remote("Nnewi, not far from Onitsha, yes remote"))
+        self.assertFalse(says_yes_to_remote("Nnewi, not far from Onitsha, no remote"))
+        self.assertFalse(says_yes_to_remote("Kano, no"))
+
+    def test_logs_hide_phone_numbers(self):
+        from alice.channels import mask_id
+        self.assertEqual(mask_id("whatsapp:2348031234567"), "whatsapp:...4567")
+        self.assertEqual(mask_id("2348031234567"), "...4567")

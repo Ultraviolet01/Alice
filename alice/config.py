@@ -130,6 +130,11 @@ class Settings:
     # Jobs posted longer ago than this are skipped (when the source gives a date).
     max_job_age_days: int = field(default_factory=lambda: int(_env("MAX_JOB_AGE_DAYS", "45")))
 
+    # Per-user limits, so one person (or someone who finds the bot) can't use up the free AI and job-search
+    # quotas for everyone. 0 turns a limit off.
+    rate_limit_per_minute: int = field(default_factory=lambda: int(_env("RATE_LIMIT_PER_MINUTE", "12")))
+    daily_message_limit: int = field(default_factory=lambda: int(_env("DAILY_MESSAGE_LIMIT", "150")))
+
     # Seconds between daily-update sends, so a burst doesn't hit free-tier rate limits.
     daily_stagger_seconds: float = field(default_factory=lambda: float(_env("DAILY_STAGGER_SECONDS", "6")))
 

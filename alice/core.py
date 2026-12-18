@@ -307,7 +307,9 @@ class Alice:
                 self._warned[key] = window
                 return [SLOW_DOWN]
         if self.per_day > 0:
-            day = dt.datetime.fromtimestamp(now, dt.timezone.utc).date().isoformat()
+            # the person's own day: their time zone, or the default one (Africa/Lagos) if they set none
+            user = self.db.get_user(key) or {}
+            day = dt.datetime.fromtimestamp(now, self._user_tz(user)).date().isoformat()
             seen_day, count = self._today.get(key, (day, 0))
             count = count if seen_day == day else 0
             if count >= self.per_day:

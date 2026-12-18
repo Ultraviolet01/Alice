@@ -10,7 +10,9 @@ that need JavaScript to show their text. The user is told which pages were read.
 
 Safety: the bot runs on a server, so addresses typed by users are checked before they are opened.
 Only http(s), no logins in the address, and no hosts that resolve to private, local or reserved
-networks (checked again after every redirect). Pages are capped in size and time.
+networks (checked again after every redirect). Each connection goes to the address that was just
+checked, so a name can't answer one way for the check and another for the connection (DNS rebinding).
+Pages are capped in size and time.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from html.parser import HTMLParser
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
+import httpcore
 import httpx
 
 MAX_BYTES = 400_000
@@ -64,6 +67,62 @@ def find_urls(text: str) -> list[str]:
 
 def _default_resolve(host: str) -> list[str]:
     return [info[4][0] for info in socket.getaddrinfo(host, None)]
+
+
+def _all_public(addrs: list[str]) -> bool:
+    """True if there is at least one address and every one is a public internet address."""
+    if not addrs:
+        return False
+    for addr in addrs:
+        try:
+            ip = ipaddress.ip_address(addr.split("%")[0])
+        except ValueError:
+            return False
+        if not ip.is_global or ip.is_multicast:
+            return False
+    return True
+
+
+class PinnedBackend(httpcore.AsyncNetworkBackend):
+    """Looks the name up, checks every address, and connects to the address it just checked.
+
+    Without this, httpx would look the name up a second time when connecting, and a hostile name
+    could answer with a public address for Alice's check and a private one for the connection
+    (DNS rebinding). Only the TCP connection uses the address: TLS still checks the certificate
+    against the name, and the Host header still carries the name, because httpcore takes both
+    from the URL."""
+
+    def __init__(self, resolve: Callable[[str], list[str]], inner: httpcore.AsyncNetworkBackend | None = None):
+        self._resolve = resolve
+        self._inner = inner or httpcore.AnyIOBackend()
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        try:
+            addrs = await asyncio.to_thread(self._resolve, host)
+        except OSError as e:
+            raise httpcore.ConnectError(f"could not look up {host}") from e
+        if not _all_public(addrs):
+            raise httpcore.ConnectError(f"{host} does not point only to public addresses")
+        return await self._inner.connect_tcp(addrs[0].split("%")[0], port, timeout=timeout,
+                                             local_address=local_address, socket_options=socket_options)
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise httpcore.ConnectError("local sockets are not allowed")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+def pinned_client(resolve: Callable[[str], list[str]] = _default_resolve,
+                  inner: httpcore.AsyncNetworkBackend | None = None) -> httpx.AsyncClient:
+    """An httpx client whose every connection goes through PinnedBackend. Proxy settings from the
+    environment are ignored on purpose: a proxy would look the name up itself."""
+    transport = httpx.AsyncHTTPTransport()
+    transport._pool = httpcore.AsyncConnectionPool(  # httpx has no public way to pass a network backend
+        ssl_context=httpx.create_ssl_context(), network_backend=PinnedBackend(resolve, inner))
+    return httpx.AsyncClient(
+        transport=transport, trust_env=False, timeout=12,
+        headers={"User-Agent": "AliceCareerBot/0.1 (reads company sites for cover emails)"})
 
 
 class _Text(HTMLParser):
@@ -171,9 +230,8 @@ def short_url(url: str) -> str:
 
 class Researcher:
     def __init__(self, client: httpx.AsyncClient | None = None, resolve: Callable[[str], list[str]] | None = None):
-        self._client = client or httpx.AsyncClient(
-            timeout=12, headers={"User-Agent": "AliceCareerBot/0.1 (reads company sites for cover emails)"})
         self._resolve = resolve or _default_resolve
+        self._client = client or pinned_client(self._resolve)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -188,13 +246,7 @@ class Researcher:
             addrs = await asyncio.to_thread(self._resolve, parts.hostname)
         except OSError:
             return False
-        if not addrs:
-            return False
-        for addr in addrs:
-            ip = ipaddress.ip_address(addr.split("%")[0])
-            if not ip.is_global or ip.is_multicast:
-                return False
-        return True
+        return _all_public(addrs)
 
     async def fetch(self, url: str) -> Page | None:
         """One page, following up to 3 redirects, each one checked. None if it can't be read."""

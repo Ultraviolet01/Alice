@@ -1993,3 +1993,132 @@ class ReviewFixesTest(AliceBase):
         from alice.channels import mask_id
         self.assertEqual(mask_id("whatsapp:2348031234567"), "whatsapp:...4567")
         self.assertEqual(mask_id("2348031234567"), "...4567")
+
+
+class _FakeStream:
+    """Stands in for a TCP connection: records what is sent and answers with canned HTTP replies."""
+
+    def __init__(self, replies: list[bytes], log: dict):
+        self.replies, self.log = list(replies), log
+
+    async def read(self, max_bytes, timeout=None):
+        return self.replies.pop(0) if self.replies else b""
+
+    async def write(self, buffer, timeout=None):
+        self.log.setdefault("sent", b"")
+        self.log["sent"] += buffer
+
+    async def aclose(self):
+        pass
+
+    async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        self.log["tls_name"] = server_hostname
+        return self
+
+    def get_extra_info(self, info):
+        return None
+
+
+class _FakeNetwork:
+    """Records which address each connection was opened to, instead of touching the network."""
+
+    def __init__(self, replies_by_ip: dict[str, list[bytes]]):
+        self.replies_by_ip, self.connects, self.log = replies_by_ip, [], {}
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        self.connects.append((host, port))
+        return _FakeStream(self.replies_by_ip.get(host, []), self.log)
+
+    async def sleep(self, seconds):
+        pass
+
+
+def _http(body: str, status: str = "200 OK", extra: str = "") -> bytes:
+    data = body.encode()
+    return (f"HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {len(data)}\r\n{extra}\r\n").encode() + data
+
+
+PAGE = "<html><title>Acme</title><body><p>Acme builds payroll software for small shops across Africa.</p></body></html>"
+
+
+class DnsPinningTest(unittest.IsolatedAsyncioTestCase):
+    """Second review, Dec 18: a site's name must not be able to point somewhere else between the
+    address check and the connection."""
+
+    async def test_rebinding_name_is_refused(self):
+        from alice.research import pinned_client
+        answers = iter([["93.184.216.34"], ["127.0.0.1"], ["127.0.0.1"]])
+
+        def resolve(host):  # public for the check, this machine for the connection
+            return next(answers)
+        net = _FakeNetwork({"127.0.0.1": [_http("<p>secret internal admin page with private data in it</p>")]})
+        r = Researcher(pinned_client(resolve, net), resolve=resolve)
+        self.assertIsNone(await r.fetch("http://rebind.example/"))
+        self.assertEqual(net.connects, [])  # never connected anywhere
+        await r.aclose()
+
+    async def test_connects_to_the_checked_address_and_keeps_the_name(self):
+        from alice.research import pinned_client
+        net = _FakeNetwork({"93.184.216.34": [_http(PAGE)]})
+        r = Researcher(pinned_client(lambda host: ["93.184.216.34"], net), resolve=lambda host: ["93.184.216.34"])
+        page = await r.fetch("https://acme.example/")
+        self.assertIsNotNone(page)
+        self.assertIn("payroll software", page.text)
+        self.assertEqual(net.connects, [("93.184.216.34", 443)])
+        self.assertEqual(net.log["tls_name"], "acme.example")  # the certificate is checked against the name
+        self.assertIn(b"Host: acme.example", net.log["sent"])
+        await r.aclose()
+
+    async def test_redirect_to_a_private_address_is_refused(self):
+        from alice.research import pinned_client
+        addrs = {"acme.example": ["93.184.216.34"], "inside.example": ["10.0.0.5"]}
+        net = _FakeNetwork({"93.184.216.34": [_http("", "302 Found", "Location: http://inside.example/\r\n")],
+                            "10.0.0.5": [_http(PAGE)]})
+        r = Researcher(pinned_client(lambda h: addrs[h], net), resolve=lambda h: addrs[h])
+        self.assertIsNone(await r.fetch("http://acme.example/"))
+        self.assertEqual(net.connects, [("93.184.216.34", 80)])
+        await r.aclose()
+
+    async def test_one_private_address_among_public_ones_is_refused(self):
+        from alice.research import pinned_client
+        net = _FakeNetwork({"93.184.216.34": [_http(PAGE)]})
+        answers = iter([["93.184.216.34"], ["93.184.216.34", "169.254.169.254"]])
+        resolve = lambda h: next(answers)  # noqa: E731
+        r = Researcher(pinned_client(resolve, net), resolve=resolve)
+        self.assertIsNone(await r.fetch("http://acme.example/"))
+        self.assertEqual(net.connects, [])
+        await r.aclose()
+
+    async def test_default_researcher_pins_and_ignores_proxy_settings(self):
+        from alice.research import PinnedBackend
+        r = Researcher()
+        self.assertIsInstance(r._client._transport._pool._network_backend, PinnedBackend)
+        self.assertFalse(r._client.trust_env)
+        await r.aclose()
+
+
+class DailyLimitDayTest(AliceBase):
+    async def test_daily_limit_starts_again_at_the_persons_midnight(self):
+        from alice.core import DAILY_LIMIT_REACHED
+        self.alice.per_minute, self.alice.per_day = 0, 2
+        utc = dt.timezone.utc
+        t = lambda h, m, d=14: dt.datetime(2026, 12, d, h, m, tzinfo=utc).timestamp()  # noqa: E731
+        # 22:30 and 22:40 UTC are 23:30 and 23:40 in Lagos, Alice's default time zone
+        await self.alice.handle("telegram", "5", "hi", now=t(22, 30))
+        await self.alice.handle("telegram", "5", "hi", now=t(22, 40))
+        self.assertEqual(await self.alice.handle("telegram", "5", "hi", now=t(22, 50)), [DAILY_LIMIT_REACHED])
+        # 23:10 UTC is still Dec 14 in UTC but already 00:10 on Dec 15 in Lagos: a new day
+        self.assertNotIn(await self.alice.handle("telegram", "5", "hi", now=t(23, 10)), ([DAILY_LIMIT_REACHED], []))
+
+    async def test_daily_limit_uses_the_time_zone_the_person_set(self):
+        from alice.core import DAILY_LIMIT_REACHED
+        self.alice.per_minute, self.alice.per_day = 0, 1
+        await self.alice.handle("telegram", "6", "hi")
+        self.db.update_user("telegram:6", timezone="America/New_York")
+        utc = dt.timezone.utc
+        # 03:00 UTC on Dec 15 is still Dec 14 in New York (22:00)
+        await self.alice.handle("telegram", "6", "hi", now=dt.datetime(2026, 12, 15, 3, 0, tzinfo=utc).timestamp())
+        late = dt.datetime(2026, 12, 15, 4, 0, tzinfo=utc).timestamp()  # 23:00 New York, same day
+        self.assertEqual(await self.alice.handle("telegram", "6", "hi", now=late), [DAILY_LIMIT_REACHED])
+        morning = dt.datetime(2026, 12, 15, 5, 30, tzinfo=utc).timestamp()  # 00:30 New York, Dec 15
+        self.assertNotIn(await self.alice.handle("telegram", "6", "hi", now=morning), ([DAILY_LIMIT_REACHED], []))

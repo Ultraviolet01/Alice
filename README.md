@@ -8,6 +8,8 @@ them practise interviews and client calls.
 
 Built for Zura Hack: Beta Edition, AI and agents track. Runs entirely on free tiers.
 
+**Build guide:** [BUILD_GUIDE.md](BUILD_GUIDE.md), the full steps, notes and history.
+
 **Try it on Telegram:** [@aliceins_bot](https://t.me/aliceins_bot). Say hi, or send your CV.
 **Website:** https://usealice.vercel.app
 

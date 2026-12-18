@@ -173,21 +173,8 @@ Telegram has no such limit, so it is the main channel for daily updates.
 
 ### WhatsApp status
 
-The WhatsApp channel is built and connected, but it is **not open to the public yet**. Telegram is
-the live channel.
-
-- **Working:** Alice runs on Railway with a public `/webhook`. Meta's verification call and a signed
-  test message from the Meta dashboard both reached Alice and were accepted (HTTP 200).
-- **Blocked:** Meta disabled the WhatsApp test account ("does not comply with WhatsApp Business's
-  Commerce Policy", error 131031 "Business Account locked"), so no message can be sent or received
-  through it, including Meta's own "Hello World" test. Alice had sent no messages. A review has to be
-  requested from Meta's Business support home. This comes from Meta, not from Alice's code.
-- **Needed to open it to the public later:** Meta business verification. It needs a website on a
-  domain the business owns (Meta rejects free `*.vercel.app` addresses) and a document that matches
-  the business name and address.
-- **Once it is unlocked:** nothing in the code changes. Create a permanent System User token for
-  `WHATSAPP_TOKEN` (the temporary one expires in 24 hours), register a real phone number, set
-  `WHATSAPP_PHONE_NUMBER_ID` to it, and message that number.
+**Coming soon.** The WhatsApp channel is built and tested with Alice on Railway. Telegram is the
+live channel for now.
 
 ## Deploy on Railway
 
@@ -254,11 +241,10 @@ Telegram private-only handling, the signed WhatsApp webhook, and LLM fallback.
 
 **Now (live)**
 - Telegram bot with profile memory, job search, proposals, cold emails, daily updates and practice.
-- WhatsApp channel built and connected to Railway (see [WhatsApp status](#whatsapp-status)).
+- WhatsApp: coming soon (see [WhatsApp status](#whatsapp-status)).
 
 **Next**
-- Get WhatsApp open to the public: Meta account review, business verification on an own domain, a
-  permanent System User token and a registered phone number.
+- Open Alice on WhatsApp.
 - Paid WhatsApp templates so daily updates can reach users outside the 24-hour window.
 - Expand job search coverage, especially for Nigeria: Nigerian startups' own job pages, and local job
   boards that allow reuse of their listings, so users see more jobs near them.
